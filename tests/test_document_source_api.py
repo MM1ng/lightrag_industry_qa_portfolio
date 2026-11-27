@@ -68,13 +68,15 @@ def _write_pdf(path, *, pages: int) -> None:
         document.close()
 
 
-async def _seed_source(tmp_path, *, page_count: int | None = 3, file_exists: bool = True):
+async def _seed_source(
+    tmp_path, *, page_count: int | None = 3, file_exists: bool = True, kb_id: str = "kb-source"
+):
     source_path = tmp_path / "manual.pdf"
     if file_exists:
         _write_pdf(source_path, pages=page_count or 3)
     async with get_session_factory()() as session:
         kb = KnowledgeBase(
-            id="kb-source",
+            id=kb_id,
             name="Source KB",
             status=KBStatus.ready,
             workspace_path=str(tmp_path / "workspace"),
@@ -114,7 +116,7 @@ async def _seed_source(tmp_path, *, page_count: int | None = 3, file_exists: boo
         session.add_all([kb, generation, doc])
         kb.active_vector_generation_id = generation.id
         await session.commit()
-    return {"kb_id": "kb-source", "doc_id": "doc-source", "generation_id": "gen-active"}
+    return {"kb_id": kb_id, "doc_id": "doc-source", "generation_id": "gen-active"}
 
 
 def test_document_source_returns_public_metadata_and_source_url(tmp_path):
@@ -331,3 +333,83 @@ def test_page_context_reads_pdf_off_event_loop_thread(tmp_path, monkeypatch):
     assert "page 2" in response.json()["page_context"]
     assert observed, "_pdf_page_text was never called"
     assert [thread.name for thread in observed if thread is threading.main_thread()] == []
+
+
+def test_citation_reads_mounted_pdf_and_returns_same_origin_single_page(tmp_path, monkeypatch):
+    kb_id = "a" * 32
+    root = tmp_path / "kb-mount"
+    monkeypatch.setenv("KB_DATA_ROOT", str(root))
+    uploads = root / kb_id / "uploads"
+    uploads.mkdir(parents=True)
+    _write_pdf(uploads / "manual.pdf", pages=3)
+
+    async def _test():
+        ids = await _seed_source(tmp_path, page_count=None, file_exists=False, kb_id=kb_id)
+        route = f"/v1/knowledge-bases/{kb_id}/documents/{ids['doc_id']}"
+        citation = {"page": 2, "generation_id": ids["generation_id"], "evidence_id": "a&b"}
+        app = create_app()
+        app.state.admin_api_key = "citation-test-admin"
+        app.state.service_api_key = "citation-test-service"
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            metadata = await client.get(f"{route}/source", params=citation)
+            assert metadata.status_code == 200
+            payload = metadata.json()
+            assert payload["source_available"] is True
+            assert "page 2" in payload["page_context"]
+            assert payload["source_url"].startswith(f"{route}/source-file?")
+            assert "evidence_id=a%26b" in payload["source_url"]
+
+            file_response = await client.get(payload["source_url"])
+            assert file_response.status_code == 200
+            assert file_response.headers["content-disposition"].startswith("inline;")
+            assert file_response.headers["cache-control"] == "private, no-store"
+
+            import fitz
+
+            with fitz.open(stream=file_response.content, filetype="pdf") as pdf:
+                assert pdf.page_count == 1
+                assert "page 2" in pdf.load_page(0).get_text()
+            assert (await client.get(f"{route}/source-file?page=2")).status_code == 404
+            assert (
+                await client.get(f"{route}/source-file?page=2&generation_id=wrong")
+            ).status_code == 403
+            assert (await client.get(f"{route}/preview?page=2")).status_code == 401
+
+    _run(_test())
+
+
+def test_admin_preview_uses_mounted_pdf_and_physical_page_count(tmp_path, monkeypatch):
+    kb_id = "a" * 32
+    root = tmp_path / "kb-mount"
+    monkeypatch.setenv("KB_DATA_ROOT", str(root))
+    uploads = root / kb_id / "uploads"
+    uploads.mkdir(parents=True)
+    _write_pdf(uploads / "manual.pdf", pages=4)
+
+    async def _test():
+        ids = await _seed_source(tmp_path, page_count=3, file_exists=False, kb_id=kb_id)
+        app = create_app()
+        app.state.admin_api_key = "preview-test-admin"
+        app.state.service_api_key = "preview-test-service"
+        app.state.allow_insecure_local_dev = False
+        url = f"/v1/knowledge-bases/{kb_id}/documents/{ids['doc_id']}/preview"
+        headers = {"Authorization": "Bearer preview-test-admin"}
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            anonymous = await client.get(url)
+            service = await client.get(url, headers={"Authorization": "Bearer preview-test-service"})
+            page = await client.get(url, params={"page": 4}, headers=headers)
+            beyond = await client.get(url, params={"page": 5}, headers=headers)
+            other_kb = await client.get(url.replace(kb_id, "b" * 32), headers=headers)
+
+        assert anonymous.status_code == 401
+        assert service.status_code == 403
+        assert page.status_code == 200
+        assert page.content.startswith(b"\x89PNG\r\n\x1a\n")
+        assert page.headers["content-type"] == "image/png"
+        assert page.headers["X-PDF-Page-Count"] == "4"
+        assert page.headers["Cache-Control"] == "private, no-store"
+        assert beyond.status_code == 404
+        assert beyond.json()["code"] == "PREVIEW_PAGE_NOT_FOUND"
+        assert other_kb.status_code == 404
+
+    _run(_test())

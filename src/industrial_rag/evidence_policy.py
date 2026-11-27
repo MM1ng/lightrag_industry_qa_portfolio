@@ -37,6 +37,18 @@ _CJK_SCAFFOLD_PATTERN = re.compile(
 _CJK_TOPIC_WORDS = frozenset({"泵", "水泵", "泵组", "设备", "机组", "系统", "手册"})
 _SOURCE_HEADER_PATTERN = re.compile(r"\[\[INDUSTRIAL_RAG_SOURCE\b[^\]]*\]\]")
 _PROVENANCE_LINE_PATTERN = re.compile(r"(?m)^\[来源：[^\r\n]*\][ \t]*\r?\n?")
+_CJK_LINE_WRAP_PATTERN = re.compile(
+    r"(?<=[\u3400-\u9fff])[ \t]*\r?\n[ \t]*(?=[\u3400-\u9fff])"
+)
+_TOC_LINE_PATTERN = re.compile(r"^.{1,45}\s+\d{1,3}$")
+_INLINE_TOC_PAIR_PATTERN = re.compile(
+    r"[\u3400-\u9fffA-Za-z][^\d\n]{0,18}\s+\d{1,3}(?=\s|$)"
+)
+_PARTS_LIST_PATTERN = re.compile(
+    r"零件号\s+数量\s+描述|组合备件清单|位置编号\s+说明"
+)
+_PARTS_QUERY_PATTERN = re.compile(r"零件|备件|清单|编号|部件号|件号|型号|规格")
+_CONTINUATION_STEP_PATTERN = re.compile(r"(?:^|\n)\s*[2-9]\.\s")
 _MAX_SELECTED = 3
 _CJK_NGRAM_LENGTHS = (2, 3, 4)
 _GENERIC_CJK_PHRASE_PATTERN = re.compile(
@@ -157,6 +169,189 @@ class EvidenceDecision:
     selected: tuple[EvidenceCandidate, ...]
 
 
+def is_toc_chunk(text: str) -> bool:
+    """识别目录或页码索引块，用于在证据排序中柔和降权。"""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if (
+        len(lines) >= 3
+        and (sum(1 for line in lines if _TOC_LINE_PATTERN.match(line)) / len(lines)) >= 0.6
+    ):
+        return True
+    if len(lines) <= 3 and len(text) <= 120 and len(_INLINE_TOC_PAIR_PATTERN.findall(text)) >= 3:
+        return True
+    return False
+
+
+def structural_penalty(question: str, text: str) -> int:
+    """对目录页与非零件问句中的零件清单赋予排序惩罚分。"""
+    if is_toc_chunk(text):
+        return 2
+    if _PARTS_LIST_PATTERN.search(text) and not _PARTS_QUERY_PATTERN.search(question):
+        return 1
+    return 0
+
+
+def normalize_line_wraps(text: str) -> str:
+    """合并 PDF 抽取产生的中文单行断行（如“冲\\n洗管”），仅用于检索打分。"""
+    return _CJK_LINE_WRAP_PATTERN.sub("", text)
+
+
+def is_continuation_step(text: str) -> bool:
+    """判断文本是否以第 2 步及之后的编号步骤续接上一页。"""
+    return bool(_CONTINUATION_STEP_PATTERN.search(text))
+
+
+def match_terms(text: str) -> frozenset[str]:
+    """证据门槛使用的匹配词集合（公开封装，供其他模块复用）。"""
+    return _tokens(text)
+
+
+def distinct_terms(terms: set[str] | frozenset[str]) -> set[str]:
+    """去除已被更长词包含的嵌套子串，防止单个复合词被 n-gram 重复计数。"""
+    kept: list[str] = []
+    for term in sorted(terms, key=lambda item: (-len(item), item)):
+        if any(term in longer for longer in kept):
+            continue
+        kept.append(term)
+    return set(kept)
+
+
+# 前 2 个名额沿用原有宽松规则（与改造前每册 2 条的容量一致）；
+# 第 3 个及之后的名额必须有足够边际收益，否则宁可少选，不凑满名额。
+_LENIENT_SLOTS = 2
+_MIN_NEW_CONCEPTS = 2
+_MIN_SCORE_RATIO_FOR_SINGLE_CONCEPT = 0.5
+# 严格名额中，同页候选需要更强的新增信息。
+_MIN_NEW_CONCEPTS_SAME_PAGE = 3
+# 跨页续接块至少与问题共享的独立概念数。
+_MIN_CONTINUATION_CONCEPTS = 2
+
+_PoolItem = tuple[int, int, frozenset[str], frozenset[str], EvidenceCandidate]
+
+
+def _page_key(candidate: EvidenceCandidate) -> tuple[str, int]:
+    return (candidate.citation.source_file, candidate.citation.page_number)
+
+
+def _is_page_continuation(item: _PoolItem, anchor_pages: set[tuple[str, int]]) -> bool:
+    """上一页是“锚点”证据（非续接选入）且本块以后续编号步骤开头，视为同一条款跨页。
+
+    只认锚点页的下一页，避免 p.38 → p.39 → p.40 这样沿表格逐页链式扩张。
+    """
+    _penalty, _score, shared, _all_tokens, candidate = item
+    previous_page = (candidate.citation.source_file, candidate.citation.page_number - 1)
+    return (
+        previous_page in anchor_pages
+        and is_continuation_step(candidate.text)
+        and len(distinct_terms(shared)) >= _MIN_CONTINUATION_CONCEPTS
+    )
+
+
+def _marginal_key(
+    item: _PoolItem,
+    covered_query_tokens: set[str],
+    covered_pages: set[tuple[str, int]],
+    anchor_pages: set[tuple[str, int]],
+) -> tuple[int, int, int, int, int, int, int]:
+    penalty, score, shared, _all_tokens, candidate = item
+    new_concepts = len(distinct_terms(shared - covered_query_tokens))
+    return (
+        penalty,
+        0 if new_concepts > 0 else 1,
+        -new_concepts,
+        0 if _is_page_continuation(item, anchor_pages) else 1,
+        1 if _page_key(candidate) in covered_pages else 0,
+        -score,
+        candidate.rank,
+    )
+
+
+def _worth_adding(
+    item: _PoolItem,
+    *,
+    strict: bool,
+    top_score: int,
+    covered_query_tokens: set[str],
+    covered_all_tokens: set[str],
+    covered_pages: set[tuple[str, int]],
+    anchor_pages: set[tuple[str, int]],
+) -> bool:
+    _penalty, score, shared, all_tokens, candidate = item
+    if not (all_tokens - covered_all_tokens):
+        return False
+    if _is_page_continuation(item, anchor_pages):
+        return True
+    new_concepts = len(distinct_terms(shared - covered_query_tokens))
+    if _page_key(candidate) in covered_pages:
+        return new_concepts >= (_MIN_NEW_CONCEPTS_SAME_PAGE if strict else 1)
+    if not strict:
+        return True
+    if new_concepts >= _MIN_NEW_CONCEPTS:
+        return True
+    return new_concepts >= 1 and score >= top_score * _MIN_SCORE_RATIO_FOR_SINGLE_CONCEPT
+
+
+def _select_diversified(
+    question_tokens: frozenset[str],
+    ranked_admitted: list[tuple[int, int, EvidenceCandidate]],
+    *,
+    cap: int,
+) -> tuple[EvidenceCandidate, ...]:
+    """按边际查询概念覆盖贪心筛选证据；超出基础容量的名额需达到收益门槛。"""
+    if cap <= 0 or not ranked_admitted:
+        return ()
+    pool: list[_PoolItem] = [
+        (
+            penalty,
+            score,
+            _shared_content_terms(question_tokens, candidate.text),
+            _tokens(candidate.text),
+            candidate,
+        )
+        for penalty, score, candidate in ranked_admitted
+    ]
+    first = pool.pop(0)
+    top_score = first[1]
+    chosen = [first[4]]
+    covered_query_tokens: set[str] = set(first[2])
+    covered_all_tokens: set[str] = set(first[3])
+    covered_pages = {_page_key(first[4])}
+    anchor_pages = {_page_key(first[4])}
+
+    while pool and len(chosen) < cap:
+        pool.sort(
+            key=lambda item: _marginal_key(item, covered_query_tokens, covered_pages, anchor_pages)
+        )
+        strict = len(chosen) >= _LENIENT_SLOTS
+        picked_index = next(
+            (
+                index
+                for index, item in enumerate(pool)
+                if _worth_adding(
+                    item,
+                    strict=strict,
+                    top_score=top_score,
+                    covered_query_tokens=covered_query_tokens,
+                    covered_all_tokens=covered_all_tokens,
+                    covered_pages=covered_pages,
+                    anchor_pages=anchor_pages,
+                )
+            ),
+            None,
+        )
+        if picked_index is None:
+            break
+        picked = pool.pop(picked_index)
+        if not _is_page_continuation(picked, anchor_pages):
+            anchor_pages.add(_page_key(picked[4]))
+        chosen.append(picked[4])
+        covered_query_tokens.update(picked[2])
+        covered_all_tokens.update(picked[3])
+        covered_pages.add(_page_key(picked[4]))
+
+    return tuple(chosen)
+
+
 def select_evidence(question: str, payload: object, *, limit: int = 3, diversify: bool = False) -> EvidenceDecision:
     """Return traceable candidates that meet deterministic routing and overlap gates."""
     question_tokens = _tokens(question)
@@ -197,30 +392,25 @@ def select_evidence(question: str, payload: object, *, limit: int = 3, diversify
         or score >= 2
         for score, candidate in scored
     ]
-    triples = [
-        (score, ok, candidate) for (score, candidate), ok in zip(scored, admitted, strict=True)
+    admitted_pairs = [
+        (score, candidate)
+        for (score, candidate), ok in zip(scored, admitted, strict=True)
+        if ok
     ]
-    ranked = sorted(triples, key=lambda item: (-item[0], item[2].rank))
+    cap = min(max(limit, 0), _MAX_SELECTED)
     if not diversify:
-        selected = tuple(
-            candidate for _score, admits, candidate in ranked if admits
-        )[: min(max(limit, 0), _MAX_SELECTED)]
+        # 默认路径保持原有排序（匹配度优先、原始检索名次次之），不引入结构降权。
+        ranked = sorted(admitted_pairs, key=lambda item: (-item[0], item[1].rank))
+        selected = tuple(candidate for _score, candidate in ranked)[:cap]
     else:
-        selected_list: list[EvidenceCandidate] = []
-        covered_tokens: set[str] = set()
-        cap = min(max(limit, 0), _MAX_SELECTED)
-        for _score, admits, candidate in ranked:
-            if not admits or len(selected_list) >= cap:
-                continue
-            candidate_tokens = set(_tokens(candidate.text))
-            # Prefer complementary evidence over duplicate chunks.  Original
-            # LightRAG rank remains the deterministic tie-breaker.
-            adds_coverage = bool(candidate_tokens - covered_tokens)
-            if selected_list and not adds_coverage:
-                continue
-            selected_list.append(candidate)
-            covered_tokens.update(candidate_tokens)
-        selected = tuple(selected_list)
+        ranked_admitted = sorted(
+            (
+                (structural_penalty(question, candidate.text), score, candidate)
+                for score, candidate in admitted_pairs
+            ),
+            key=lambda item: (item[0], -item[1], item[2].rank),
+        )
+        selected = _select_diversified(question_tokens, ranked_admitted, cap=cap)
     if not selected:
         return EvidenceDecision(False, None, ())
     return EvidenceDecision(True, routed_document, selected)

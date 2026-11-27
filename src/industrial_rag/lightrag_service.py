@@ -60,12 +60,14 @@ from industrial_rag.services.generation_artifacts import (
     generation_retrieval_dir,
 )
 from industrial_rag.services.lexical_retrieval import BM25Index, load_lexical_index
+from industrial_rag.services.manual_retrieval import ManualRetriever
 from industrial_rag.services.reranker_runtime import RerankerRuntime, RerankProvider
 from industrial_rag.services.retrieval_fusion import HybridRetriever
 from industrial_rag.structured_citation_output import (
     RequirementRegistry,
     SourceRegistry,
     StructuredCitationDecision,
+    condition_links_supported,
     render_public_citation_numbers,
     validate_structured_citation_output,
 )
@@ -121,6 +123,8 @@ class QueryResult:
     answer_status: Literal["success", "partial_answer", "insufficient_evidence", "safety_blocked"] = "success"
     answer_points: tuple[AnswerPoint, ...] = ()
     grounding_failure_categories: tuple[str, ...] = ()
+    citation_evidence_ids: tuple[str, ...] = ()
+    unresolved_requirements: tuple[str, ...] = ()
 
 
 class LightRAGBackend(Protocol):
@@ -801,9 +805,16 @@ def _structured_citation_system_prompt(
         # calls returned an empty answer_points list, while the same evidence
         # answered normally without the JSON contract.  State the positive
         # obligation explicitly so partial evidence is used instead of skipped.
-        + "只要 Source 中包含与问题相关的事实，就必须输出答案点，即使证据只覆盖问题的一部分。\n"
+        + "只要 Source 直接回答了所问的事实，就必须输出答案点，即使证据只覆盖问题的一部分。\n"
         + "证据来自零件表、故障排查表或零散条目时，也要据此归纳作答，不要因为格式零散而拒绝。\n"
-        + "只有当所有 Source 都与问题完全无关、不具备任何可用信息时，才输出空的 answer_points 并标记 insufficient_evidence。\n"
+        + "Source 与问题完全无关，或只有主题相关而没有回答所问事实时，输出空的 answer_points 并标记 insufficient_evidence。\n"
+        + "参数结论要注明适用手册或型号、数值、原单位及原文明确绑定的条件。"
+        + "同一段里不同句的表格基准、工况和型号各自归属原句，不得移作其他数值的适用条件。"
+        + "当原文分别说明上限和表格基准时，拆成两条独立结论。"
+        + "题目提供的猜测数值可能有误。只写手册核实的值及测点，不重复未证实的猜测。"
+        + "不要把章节里相邻的标准、重载或直连描述附加到没有该限定的参数句。"
+        + "涉及多份手册时，按手册分别回答，不混用条件。缺少某项依据时，只填写未解决项，不把检索缺失说成手册未规定；"
+        + "只有当某项 Requirement 完全缺少证据或仍有子问题未被现有 Source 直接回答时才列入 unresolved_requirement_ids，已被现有 Source 完整回答的 Requirement 不要列入。\n"
         + "若有答案点且有未解决项，使用 partial_answer；没有答案点时使用 insufficient_evidence。\n"
         + "输出格式：{\"status\":\"success|partial_answer|insufficient_evidence\",\"answer_points\":[{\"text\":\"...\",\"source_ids\":[\"S1\"]}],\"unresolved_requirement_ids\":[\"R1\"]}\n"
         + f"当前 Requirement IDs：{unresolved}\n\n"
@@ -832,6 +843,7 @@ class LightRAGService:
         self.settings = settings
         self._backend: LightRAGBackend | None = backend
         self._chunk_registry = chunk_registry
+        self._manual_retriever: ManualRetriever | None = None
         self._sparse_index: BM25Index | None = None
         self._reranker = RerankerRuntime(
             provider=reranker_provider,
@@ -854,6 +866,8 @@ class LightRAGService:
         if self._backend is None:
             self._backend = build_official_backend(self.settings)
         await self._backend.initialize_storages()
+        if self._chunk_registry is not None and self.settings.structured_citation_output_enabled:
+            self._manual_retriever = ManualRetriever(self._chunk_registry)
         if self.settings.sparse_retrieval_enabled:
             if self._chunk_registry is None or not self.settings.qdrant_generation:
                 raise RuntimeError("Sparse retrieval requires a generation chunk registry")
@@ -996,19 +1010,27 @@ class LightRAGService:
             evidence = _fused_evidence_payload(
                 fused, self._chunk_registry, rerank_scores=rerank_scores
             )
+        scoped = self._manual_retriever.search(normalized_question, evidence) if self._manual_retriever else None
         retrieval_ms = (time.perf_counter() - retrieval_started) * 1000
         retrieved = _extract_retrieved(evidence)
+        if scoped:
+            present = {item["chunk_id"] for item in retrieved}
+            for item in _extract_retrieved({"data": {"chunks": list(scoped.candidates)}}):
+                if item["chunk_id"] not in present:
+                    item["rank"] = len(retrieved) + 1
+                    retrieved.append(item)
+                    present.add(item["chunk_id"])
         retrieval_chunk_ids = tuple(item["chunk_id"] for item in retrieved)
         retrieval_meta = tuple(
             (item["file"], item["page"], item["chunk_id"]) for item in retrieved
         )
         selection_started = time.perf_counter()
-        decision = select_evidence(
+        decision = scoped.decision if scoped else select_evidence(
             normalized_question,
             evidence,
             diversify=self.settings.evidence_selection_diversity_enabled,
         )
-        if not decision.allowed and self.settings.answer_grounding_enabled:
+        if scoped is None and not decision.allowed and self.settings.answer_grounding_enabled:
             partial_decision = select_partial_evidence(normalized_question, evidence)
             if not partial_decision.allowed:
                 partial_decision = select_partial_evidence(
@@ -1148,6 +1170,7 @@ class LightRAGService:
                     for item in supplemental_grounding
                 ]
                 completed_evidence.extend(supplemental_evidence)
+        scope_requirements = tuple(f"{name} 的相关要求" for name in scoped.names) if scoped else ()
         if not decision.allowed:
             audit = (
                 build_non_generation_audit(
@@ -1189,6 +1212,8 @@ class LightRAGService:
                 retrieval_chunk_ids,
                 retrieval_meta,
                 trace,
+                answer_status="insufficient_evidence",
+                unresolved_requirements=scope_requirements,
             )
         completion_candidates_for_grounding = tuple(
             EvidenceCandidate(
@@ -1242,7 +1267,7 @@ class LightRAGService:
                 for index, item in enumerate(decision.selected, 1)
             )
         )
-        requirement_registry = RequirementRegistry.from_requirements(coverage_requirements)
+        requirement_registry = RequirementRegistry.from_requirements(scope_requirements + coverage_requirements)
         # Only pass the callback when streaming was requested: third-party
         # backends implement the protocol without it.
         generate_kwargs: dict[str, Any] = {} if on_delta is None else {"on_delta": on_delta}
@@ -1267,6 +1292,7 @@ class LightRAGService:
                 source_registry,
                 requirement_registry,
                 str(self.settings.qdrant_generation or ""),
+                scoped_question=normalized_question if scoped else "",
             )
         else:
             system_prompt = _generation_system_prompt(context)
@@ -1372,6 +1398,7 @@ class LightRAGService:
         ):
             answer = "\n".join(
                 point.text for point in structured_decision.answer_points
+                if condition_links_supported(point.text, tuple(item.text for item in grounding_candidates))
             )
             grounded = (
                 build_answer_plan(
@@ -1404,6 +1431,8 @@ class LightRAGService:
                 else None
             )
         support_reason_codes: list[str] = []
+        if structured_decision and structured_decision.rejected_conditions:
+            support_reason_codes.append("unsupported_parameter_condition")
         generated_point_ids: list[str] = []
         rejected_point_ids: list[str] = []
         recovery = evaluate_post_retrieval_recovery(
@@ -1610,18 +1639,51 @@ class LightRAGService:
                 else tuple(item for item in coverage_requirements if item not in coverage_after)
             ),
         )
+        final_citations = grounded.citations if grounded else citations
+        evidence_ids_by_citation = {
+            item.citation: f"E{index}"
+            for index, item in enumerate(grounding_candidates, 1)
+        }
+        unresolved = {entry.label for entry in requirement_registry.entries
+                      if entry.requirement_id in trace.unresolved_requirement_ids}
+        covered = {evidence_id for point in grounded.answer_points if point.support_status == "supported"
+                   for evidence_id in point.evidence_ids} if grounded else set()
+        answered_manuals: set[str] = set()
+        scope_name_by_label: dict[str, str] = {}
+        if scoped:
+            answered_manuals = {
+                citation.source_file
+                for citation, evidence_id in evidence_ids_by_citation.items()
+                if evidence_id in covered
+            }
+            scope_name_by_label = dict(zip(scope_requirements, scoped.names, strict=True))
+            unresolved.update(
+                label
+                for name, label in zip(scoped.names, scope_requirements, strict=True)
+                if name not in answered_manuals
+            )
+        final_status = grounded.status if grounded else (structured_forced_status or "success")
+        if unresolved and final_status == "success":
+            final_status = "partial_answer"
+        display_unresolved: list[str] = []
+        for entry in requirement_registry.entries:
+            if entry.label not in unresolved:
+                continue
+            scoped_name = scope_name_by_label.get(entry.label)
+            if scoped_name and scoped_name in answered_manuals:
+                display_unresolved.append(f"{scoped_name} 中涉及的部分子问题")
+            else:
+                display_unresolved.append(entry.label)
         return QueryResult(
             grounded.answer if grounded else answer,
-            grounded.citations if grounded else citations,
+            final_citations,
             mode,
             retrieval_chunk_ids,
             retrieval_meta,
             trace,
-            (
-                grounded.status
-                if grounded
-                else (structured_forced_status or "success")
-            ),
+            final_status,
             grounded.answer_points if grounded else (),
             grounded.failure_categories if grounded else (),
+            citation_evidence_ids=tuple(evidence_ids_by_citation.get(item, "") for item in final_citations),
+            unresolved_requirements=tuple(display_unresolved),
         )

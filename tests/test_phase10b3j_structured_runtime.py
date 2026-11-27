@@ -308,3 +308,51 @@ def test_unsupported_assertion_audit_accepts_identifier_present_in_any_candidate
     )()
 
     assert _unsupported_assertion_audit(grounded, candidates) == ()
+
+@pytest.mark.asyncio
+async def test_named_manuals_recover_a_page_outside_global_candidates(tmp_path: Path) -> None:
+    from industrial_rag.runtime_chunk_hydration import ChunkRegistry
+
+    class ScopedBackend(StructuredBackend):
+        async def aquery_data(self, query, param):
+            return {"data": {"chunks": [
+                {"child_chunk_id": "sum-11", "content": "联轴器偏差须在0.005英寸内。",
+                 "file_path": encode_source_ref(Citation("2196-ANSI-Manual-Chinese.pdf", 11, "sum-11"))},
+            ]}}
+
+    backend = ScopedBackend(
+        '{"answer_points":[{"text":"联轴器偏差须在0.005英寸内。","source_ids":["S1"]},'
+        '{"text":"高低偏差不超过0.1 mm。","source_ids":["S2"]}],"unresolved_requirement_ids":[]}'
+    )
+    registry = ChunkRegistry.from_records([
+        {"document_id":"sum","document_name":"2196-ANSI-Manual-Chinese.pdf","chunk_id":"sum-11",
+         "page_start":11,"content":"联轴器偏差须在0.005英寸内。"},
+        {"document_id":"des","document_name":"t1739cn.pdf","chunk_id":"des-26",
+         "page_start":26,"content":"用塞尺检查联轴器对中高低偏差，偏差值≤0.1 mm。"},
+    ], source="test")
+    service = LightRAGService(_settings(tmp_path, enabled=True), backend=backend, chunk_registry=registry)
+    await service.initialize()
+    result = await service.query("分别比较 SUMMIT 2196 和 DESMI t1739cn 手册的联轴器对中偏差。")
+    assert {item.page_number for item in result.citations} == {11, 26}
+    assert "R1" in backend.generate_calls[0]["system_prompt"]
+    assert any(
+        item.chunk_id == "des-26" and item.retrieval_source == "manual_bm25"
+        for item in result.retrieval_trace.initial_results
+    )
+
+def test_scoped_retrieval_preserves_exclusions_and_unknown_manuals() -> None:
+    from industrial_rag.runtime_chunk_hydration import ChunkRegistry
+    from industrial_rag.services.manual_retrieval import ManualRetriever
+
+    retriever = ManualRetriever(ChunkRegistry.from_records([
+        {"document_id":"sum","document_name":"2196-ANSI-Manual-Chinese.pdf","chunk_id":"sum-11",
+         "page_start":11,"content":"联轴器对正误差要求0.005英寸。"},
+        {"document_id":"des","document_name":"t1739cn.pdf","chunk_id":"des-26",
+         "page_start":26,"content":"联轴器对中高低偏差不超过0.1 mm。"},
+    ], source="test"))
+    known = retriever.search("只查 t1739cn.pdf 联轴器偏差，不要引用另一本 2196 手册。", {})
+    assert known.names == ("t1739cn.pdf",)
+    assert {c.citation.source_file for c in known.decision.selected} == {"t1739cn.pdf"}
+    comparison = retriever.search("比较 t1739cn.pdf和unknown.pdf 的联轴器对中偏差。", {})
+    assert comparison.names == ("t1739cn.pdf", "unknown.pdf")
+    assert {c.citation.source_file for c in comparison.decision.selected} == {"t1739cn.pdf"}

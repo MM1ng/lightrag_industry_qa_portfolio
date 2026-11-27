@@ -5,14 +5,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from industrial_rag.auth import AuthenticatedActor, require_admin_actor
-from industrial_rag.db.models import VectorIndexGenerationStatus
+from industrial_rag.db.models import DocumentStatus, VectorIndexGenerationStatus
 from industrial_rag.db.session import get_session
 from industrial_rag.errors import AppError, AppErrorCode
 from industrial_rag.repositories.knowledge_base_repository import KnowledgeBaseRepository
@@ -31,6 +31,7 @@ from industrial_rag.services.incremental_update_service import (
     MAX_UPLOAD_SIZE,
     IncrementalUpdateService,
 )
+from industrial_rag.storage_layout import data_root, document_stored_path
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +83,8 @@ async def _require_source_document(
         doc = await svc.get(kb_id, doc_id)
     except AppError:
         return _source_error("SOURCE_DOCUMENT_NOT_FOUND", "原始文档不存在或已不可用。", 404)
+    if doc.status == DocumentStatus.deleted:
+        return _source_error("SOURCE_DOCUMENT_NOT_FOUND", "原始文档不存在或已不可用。", 404)
     if generation_id:
         generation = await VectorIndexGenerationRepository(session).get(generation_id)
         kb = await KnowledgeBaseRepository(session).get(kb_id)
@@ -120,14 +123,38 @@ def _pdf_page_text(path: Path, page: int) -> str:
         return " ".join(text.split())[:1200]
 
 
-async def _validate_page(doc, page: int) -> JSONResponse | None:
+def _mounted_pdf_path(kb_id: str, stored_file_name: str) -> Path | None:
+    """Find a registered upload inside its knowledge base on this host."""
+    try:
+        path = document_stored_path(kb_id, stored_file_name).resolve()
+        uploads = data_root().resolve() / kb_id / "uploads"
+        if path.parent == uploads and path.suffix.lower() == ".pdf" and path.is_file():
+            return path
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
+def _source_file_path(doc, *, generation_id: str | None) -> Path | None:
+    # Keep existing native installations readable. In Docker the persisted
+    # Windows path may not exist. Only a verified active citation may use the
+    # portable fallback on the ordinary-user route.
+    recorded = Path(doc.file_path)
+    if recorded.is_file():
+        return recorded
+    if generation_id and doc.is_active:
+        return _mounted_pdf_path(doc.knowledge_base_id, doc.stored_file_name)
+    return None
+
+
+async def _validate_page(doc, page: int, path: Path | None) -> JSONResponse | None:
     if page < 1:
         return _source_error("SOURCE_PAGE_INVALID", "页码不存在，请检查引用页码。", 422)
     page_count = doc.page_count
     if page_count is None:
-        path = Path(doc.file_path)
         try:
-            # fitz.open blocks for the whole document parse; keep it off the loop.
+            if path is None:
+                raise FileNotFoundError
             page_count = await asyncio.to_thread(_pdf_page_count, path)
         except Exception:
             return _source_error(
@@ -138,10 +165,7 @@ async def _validate_page(doc, page: int) -> JSONResponse | None:
     return None
 
 
-async def _page_context(doc, page: int) -> str:
-    path = Path(doc.file_path)
-    if not path.exists():
-        return ""
+async def _page_context(path: Path, page: int) -> str:
     try:
         return await asyncio.to_thread(_pdf_page_text, path, page)
     except Exception:
@@ -201,8 +225,8 @@ def _single_page_pdf(file_path: Path, page: int) -> bytes:
             single.close()
 
 
-def _attachment_disposition(filename: str) -> str:
-    return f"attachment; filename*=utf-8''{quote(filename, safe='')}"
+def _inline_disposition(filename: str) -> str:
+    return f"inline; filename*=utf-8''{quote(filename, safe='')}"
 
 
 @router.post("", status_code=202, response_model=DocumentUpdateResponse)
@@ -293,6 +317,60 @@ async def get_document(
     return _doc_to_summary(doc)
 
 
+def _render_preview_page(
+    kb_id: str, stored_file_name: str, page: int,
+) -> tuple[bytes | None, int]:
+    """Render the physical PDF page from the mounted, per-KB upload directory."""
+    import fitz
+
+    path = _mounted_pdf_path(kb_id, stored_file_name)
+    if path is None:
+        raise FileNotFoundError
+
+    with fitz.open(path) as pdf:
+        count = pdf.page_count
+        if page > count:
+            return None, count
+        pdf_page = pdf.load_page(page - 1)
+        bounds = pdf_page.rect
+        zoom = min(2.2, 1700 / max(bounds.width, bounds.height, 1))
+        pixmap = pdf_page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+        return pixmap.tobytes("png"), count
+
+
+@router.get("/{doc_id}/preview", response_model=None)
+async def preview_document_page(
+    kb_id: str,
+    doc_id: str,
+    _actor: AuthenticatedActor = Depends(require_admin_actor),
+    page: int = Query(1, ge=1),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    doc = await _require_source_document(kb_id, doc_id, session)
+    if isinstance(doc, JSONResponse):
+        return doc
+    try:
+        image, page_count = await asyncio.to_thread(
+            _render_preview_page, kb_id, doc.stored_file_name, page,
+        )
+    except (FileNotFoundError, ValueError):
+        return _source_error("PREVIEW_FILE_UNAVAILABLE", "未找到可预览的 PDF 原文。", 404)
+    except Exception:
+        logger.warning("PDF preview render failed", exc_info=True)
+        return _source_error("PREVIEW_RENDER_FAILED", "当前无法预览此 PDF。", 503)
+    if image is None:
+        return _source_error("PREVIEW_PAGE_NOT_FOUND", "原文中没有这一页。", 404)
+    return Response(
+        content=image,
+        media_type="image/png",
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-PDF-Page-Count": str(page_count),
+        },
+    )
+
+
 @router.get("/{doc_id}/source", response_model=DocumentSourceResponse)
 async def get_document_source(
     kb_id: str,
@@ -310,21 +388,20 @@ async def get_document_source(
     if isinstance(doc_or_error, JSONResponse):
         return doc_or_error
     doc = doc_or_error
-    page_error = await _validate_page(doc, page)
+    file_path = _source_file_path(doc, generation_id=generation_id)
+    page_error = await _validate_page(doc, page, file_path)
     if page_error is not None:
         return page_error
-    file_path = Path(doc.file_path)
-    source_available = file_path.exists() and file_path.is_file()
     source_url = None
-    if source_available:
-        source_url = str(
-            request.url_for("get_document_source_file", kb_id=kb_id, doc_id=doc_id)
-        )
-        source_url = (
-            f"{source_url}?page={page}"
-            f"{'&generation_id=' + generation_id if generation_id else ''}"
-            f"{'&evidence_id=' + evidence_id if evidence_id else ''}"
-        )
+    if file_path is not None:
+        route = request.url_for("get_document_source_file", kb_id=kb_id, doc_id=doc_id).path
+        params = {"page": str(page)}
+        if generation_id:
+            params["generation_id"] = generation_id
+        if evidence_id:
+            params["evidence_id"] = evidence_id
+        # A relative URL preserves the browser's origin through Vite or Nginx.
+        source_url = f"{route}?{urlencode(params)}"
     return DocumentSourceResponse(
         document_id=doc.id,
         document_name=doc.original_file_name,
@@ -334,10 +411,10 @@ async def get_document_source(
         page=page,
         page_count=doc.page_count,
         excerpt=excerpt,
-        page_context=await _page_context(doc, page) if source_available else "",
-        source_available=source_available,
+        page_context=await _page_context(file_path, page) if file_path is not None else "",
+        source_available=file_path is not None,
         source_url=source_url,
-        unavailable_reason=None if source_available else "当前无法打开原文，已保留引用摘录供核验。",
+        unavailable_reason=None if file_path is not None else "当前无法打开原文，已保留引用摘录供核验。",
     )
 
 
@@ -355,11 +432,11 @@ async def get_document_source_file(
     if isinstance(doc_or_error, JSONResponse):
         return doc_or_error
     doc = doc_or_error
-    page_error = await _validate_page(doc, page)
+    file_path = _source_file_path(doc, generation_id=generation_id)
+    page_error = await _validate_page(doc, page, file_path)
     if page_error is not None:
         return page_error
-    file_path = Path(doc.file_path)
-    if not file_path.exists() or not file_path.is_file():
+    if file_path is None:
         return _source_error("SOURCE_DOCUMENT_UNAVAILABLE", "当前无法打开原文，已保留引用摘录供核验。", 404)
 
     filename = doc.original_file_name or f"{doc.id}.pdf"
@@ -374,7 +451,7 @@ async def get_document_source_file(
         return Response(
             content=content,
             media_type="application/pdf",
-            headers={"Content-Disposition": _attachment_disposition(filename)},
+            headers={"Content-Disposition": _inline_disposition(filename), "Cache-Control": "private, no-store"},
         )
 
     return FileResponse(

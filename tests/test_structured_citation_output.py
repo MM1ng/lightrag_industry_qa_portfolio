@@ -202,3 +202,108 @@ def test_structured_factual_point_keeps_fact_and_strips_internal_marker() -> Non
     )
 
     assert decision.answer_points[0].text == "泵轴每周旋转一次。"
+
+def test_table_reference_temperature_does_not_limit_bearing_maximum() -> None:
+    import json
+    from dataclasses import replace
+
+    source = replace(
+        _evidence("temperature"),
+        text="表2所示信息是基于70°F的室温。最高轴承工作温度为175°F。",
+    )
+    for claim, expected in (
+        ("最高轴承工作温度为175°F，该数据基于70°F室温条件。", "partial_answer"),
+        ("在70°F室温条件下，最高轴承工作温度为175°F。", "partial_answer"),
+        ("最高轴承工作温度为175°F。70°F为表2的室温基准。", "success"),
+    ):
+        payload = json.dumps({"answer_points": [{"text": claim, "source_ids": ["S1"]}]})
+        result = validate_structured_citation_output(
+            payload, SourceRegistry.from_evidence((source,)), _requirements(), "g1"
+        )
+        assert result.status == expected
+        assert result.valid
+        if expected == "partial_answer":
+            assert result.answer_points[0].text == "manual.pdf：最高轴承工作温度为175°F。"
+            assert result.answer_points[0].source_ids == ("S1",)
+
+
+def test_adjacent_model_label_does_not_limit_a_direct_drive_rule() -> None:
+    import json
+    from dataclasses import replace
+
+    source = replace(_evidence("temperature"),
+        text="DNS标准结构为免维护轴承。对于直连结构轴承温度不得超过电机允许值。")
+    payload = json.dumps({"answer_points": [
+        {"text": "对于DNS标准结构直连轴承，温度不得超过电机允许值。", "source_ids": ["S1"]},
+        {"text": "对于DNS标准结构（免维护轴承），直连结构的轴承温度不得超过电机允许值。", "source_ids": ["S1"]},
+        {"text": "标准结构的轴承温度不得超过电机允许值。", "source_ids": ["S1"]},
+        {"text": "对于直连结构，轴承温度不得超过电机允许值。", "source_ids": ["S1"]},
+    ]})
+    result = validate_structured_citation_output(
+        payload, SourceRegistry.from_evidence((source,)), _requirements(), "g1"
+    )
+    assert result.status == "partial_answer"
+    assert result.answer_points == (
+        StructuredCitationPoint("对于直连结构，轴承温度不得超过电机允许值。", ("S1",)),
+    )
+
+def test_numeric_claim_preserves_units_and_explicit_condition() -> None:
+    from industrial_rag.structured_citation_output import condition_links_supported
+
+    sources = ("当室温为70°F时，轴承最高温度为175°F。",)
+    assert condition_links_supported("室温为70°F时，轴承最高温度为175°F。", sources)
+    for answer in (
+        "轴承最高温度为175°C。",
+        "室温为90°F时，轴承最高温度为175°F。",
+        "轴承最高温度为185°F。",
+    ):
+        assert not condition_links_supported(answer, sources)
+    assert condition_links_supported(
+        "最终厚度为0.060英寸（约1.52毫米）。", ('0.060”',)
+    )
+
+def test_temperature_correction_keeps_the_verified_limit_and_measurement_location() -> None:
+    import json
+    from dataclasses import replace
+
+    source = replace(
+        _evidence("temperature"),
+        text="确保水泵（泵组）的轴承温度不超过85°C（在轴承支架外测量）。",
+    )
+    for draft in (
+        "95°C并不是手册规定的轴承温度上限，实际轴承温度不超过85°C，在轴承支架外测量。",
+        "对于重载结构轴承，确保水泵（泵组）的轴承温度不超过85°C。",
+    ):
+        decision = validate_structured_citation_output(
+            json.dumps({"answer_points": [{"text": draft, "source_ids": ["S1"]}]}),
+            SourceRegistry.from_evidence((source,)), _requirements(), "g1",
+        )
+        assert decision.answer_points[0].source_ids == ("S1",)
+        assert decision.answer_points[0].text == f"manual.pdf：{source.text}"
+
+    wrong = validate_structured_citation_output(
+        json.dumps({"answer_points": [{"text": "轴承温度不超过95°C。", "source_ids": ["S1"]}]}),
+        SourceRegistry.from_evidence((source,)), _requirements(), "g1",
+    )
+    assert wrong.status == "insufficient_evidence"
+
+def test_rejected_scoped_temperature_guess_falls_back_to_the_selected_verbatim_fact() -> None:
+    import json
+    from dataclasses import replace
+
+    reference = "确保水泵（泵组）的轴承温度不超过85°C（在轴承支架外测量）。"
+    registry = SourceRegistry.from_evidence((replace(_evidence("bearing-limit"), text=reference),))
+    payload = json.dumps({"answer_points": [
+        {"text": "该型泵允许轴承温度不超过95°C。", "source_ids": ["S1"]},
+    ]})
+    answer = validate_structured_citation_output(
+        payload, registry, _requirements(), "g1",
+        scoped_question="有人说这本手册允许轴承温度到95°C。请核对温度上限和测量位置。",
+    )
+    assert answer.status == "partial_answer"
+    assert answer.answer_points[0].text == f"manual.pdf：{reference}"
+    unrelated = validate_structured_citation_output(
+        payload, registry, _requirements(), "g1",
+        scoped_question="这本手册中电机报警继电器工作的最大电压和测量位置是什么？",
+    )
+    assert unrelated.status == "insufficient_evidence"
