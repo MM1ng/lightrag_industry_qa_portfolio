@@ -9,6 +9,13 @@ const router = createRouter({
     { path: '/graph', component: () => import('../views/GraphView.vue') },
     { path: '/admin/login', component: () => import('../views/admin/AdminGateView.vue') },
     { path: '/admin/knowledge-bases', component: () => import('../views/admin/KnowledgeBasesView.vue'), meta: { requiresAdmin: true } },
+    {
+      path: '/admin/knowledge-bases/:kbId/contents',
+      name: 'admin-kb-contents',
+      props: true,
+      component: () => import('../views/admin/KnowledgeBaseContentsView.vue'),
+      meta: { requiresAdmin: true },
+    },
     { path: '/admin/documents', component: () => import('../views/admin/DocumentsView.vue'), meta: { requiresAdmin: true } },
     { path: '/admin/jobs', component: () => import('../views/admin/JobsView.vue'), meta: { requiresAdmin: true } },
     { path: '/admin/generations', component: () => import('../views/admin/GenerationsView.vue'), meta: { requiresAdmin: true } },

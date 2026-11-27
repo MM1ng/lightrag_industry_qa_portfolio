@@ -25,6 +25,27 @@ beforeEach(() => {
 })
 
 describe('useSpeech', () => {
+  it('ignores a synthesis result after stop', async () => {
+    let resolve!: (clip: SpeechClip) => void
+    const speech = useSpeech(() => new Promise((r) => { resolve = r }))
+    const pending = speech.speak('answer')
+    speech.stop()
+    resolve(clip())
+    await pending
+    expect(FakeAudio.instances).toHaveLength(0)
+    expect(speech.state.value).toBe('idle')
+  })
+
+  it('does not start a second synthesis while one is pending', async () => {
+    let resolve!: (clip: SpeechClip) => void
+    const synthesize = vi.fn(() => new Promise<SpeechClip>((r) => { resolve = r }))
+    const speech = useSpeech(synthesize)
+    const pending = speech.speak('first')
+    await speech.speak('second')
+    expect(synthesize).toHaveBeenCalledTimes(1)
+    resolve(clip())
+    await pending
+  })
   it('starts idle', () => {
     const speech = useSpeech(async () => clip())
     expect(speech.state.value).toBe('idle')

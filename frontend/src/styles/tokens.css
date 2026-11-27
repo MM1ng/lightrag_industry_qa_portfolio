@@ -1,33 +1,214 @@
 :root {
-  --color-canvas: #f3f5f7;
-  --color-surface: #ffffff;
-  --color-ink: #17212b;
-  --color-muted: #63707d;
-  --color-line: #d9e0e6;
-  --color-cobalt: #155eef;
-  --color-cobalt-soft: #eaf1ff;
-  --color-amber: #c77800;
-  --color-amber-soft: #fff3d6;
-  --color-success: #147d64;
-  --color-danger: #b42318;
-  --radius-panel: 14px;
+  color-scheme: light;
+
+  /* 硅基流动灵感主品牌色：电光紫 + 靛蓝渐变 */
+  --color-brand: #6E29F6;
+  --color-brand-hover: #5B1CE0;
+  --color-brand-2: #4F46E5;
+  --color-brand-gradient: linear-gradient(135deg, #6E29F6 0%, #4F46E5 58%, #3B82F6 100%);
+  --color-brand-soft: rgba(110, 41, 246, 0.08);
+  --color-brand-soft-hover: rgba(110, 41, 246, 0.14);
+  --color-brand-border: rgba(110, 41, 246, 0.22);
+  --color-brand-glow: 0 6px 20px -4px rgba(110, 41, 246, 0.36);
+  --color-focus: rgba(110, 41, 246, 0.24);
+
+  /* 向后兼容映射：供现有与过渡期组件继承品牌色 */
+  --color-cobalt: var(--color-brand);
+  --color-cobalt-hover: var(--color-brand-hover);
+  --color-cobalt-soft: var(--color-brand-soft);
+  --color-cobalt-border: var(--color-brand-border);
+
+  /* 极净 AI Studio 浅色表面与顶部极光 */
+  --color-canvas: #FAFAFC;
+  --color-surface: #FFFFFF;
+  --color-surface-subtle: #F5F6FA;
+  --color-surface-muted: #EDEEF5;
+  --color-surface-glass: rgba(255, 255, 255, 0.78);
+  --color-aurora:
+    radial-gradient(72% 48% at 50% -10%, rgba(110, 41, 246, 0.11), rgba(79, 70, 229, 0.05) 45%, transparent 78%),
+    radial-gradient(45% 36% at 88% 8%, rgba(6, 182, 212, 0.07), transparent 70%);
+  --color-dock-fade: linear-gradient(to top, var(--color-canvas) 74%, rgba(250, 250, 252, 0.85) 88%, transparent);
+
+  /* 文字与发丝线边框 */
+  --color-ink: #09090B;
+  --color-ink-secondary: #3F3F46;
+  --color-muted: #71717A;
+  --color-line: rgba(15, 23, 42, 0.08);
+  --color-line-strong: rgba(15, 23, 42, 0.15);
+  --color-hover-row: rgba(110, 41, 246, 0.03);
+
+  /* 语义状态色 */
+  --color-success: #059669;
+  --color-success-soft: rgba(5, 150, 105, 0.09);
+  --color-success-border: rgba(5, 150, 105, 0.22);
+  --color-amber: #D97706;
+  --color-amber-soft: rgba(217, 119, 6, 0.09);
+  --color-amber-soft-hover: rgba(217, 119, 6, 0.16);
+  --color-amber-border: rgba(217, 119, 6, 0.24);
+  --color-danger: #DC2626;
+  --color-danger-soft: rgba(220, 38, 38, 0.08);
+  --color-danger-soft-hover: rgba(220, 38, 38, 0.15);
+  --color-danger-border: rgba(220, 38, 38, 0.22);
+
+  /* 证据高亮色 */
+  --color-highlight-bg: rgba(251, 191, 36, 0.34);
+  --color-highlight-ring: rgba(217, 119, 6, 0.45);
+  --color-highlight-ink: #09090B;
+
+  /* 清爽磨砂浅色侧栏令牌 */
+  --color-rail-bg: #F7F7FB;
+  --color-rail-border: rgba(15, 23, 42, 0.07);
+  --color-rail-ink: #3F3F46;
+  --color-rail-muted: #71717A;
+  --color-rail-hover-bg: rgba(110, 41, 246, 0.05);
+  --color-rail-active-bg: rgba(110, 41, 246, 0.10);
+  --color-rail-active-ink: #6E29F6;
+  --color-rail-accent: #6E29F6;
+  --color-rail-admin: #5B21B6;
+
+  /* 代码块、预览舞台与浮层 */
+  --color-code-bg: #0D0F1A;
+  --color-code-ink: #E2E8F0;
+  --color-code-border: rgba(139, 92, 246, 0.22);
+  --color-preview-stage: #ECEEF5;
+  --color-backdrop: rgba(9, 9, 11, 0.36);
+
+  /* 现代圆角、阴影与字体 */
+  --radius-panel: 16px;
   --radius-control: 10px;
-  --shadow-panel: 0 8px 28px rgba(23, 33, 43, .07);
-  font-family: 'Microsoft YaHei', 'Segoe UI', sans-serif;
+  --radius-pill: 999px;
+  --shadow-panel: 0 1px 2px rgba(15, 23, 42, 0.03), 0 8px 24px -12px rgba(15, 23, 42, 0.08);
+  --shadow-floating: 0 4px 16px -4px rgba(15, 23, 42, 0.07), 0 18px 42px -16px rgba(110, 41, 246, 0.16);
+  --shadow-overlay: 0 20px 50px -12px rgba(9, 9, 11, 0.24);
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', 'Consolas', monospace;
+
+  font-family: var(--font-sans);
   color: var(--color-ink);
   background: var(--color-canvas);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 }
 
-* { box-sizing: border-box; }
-body { margin: 0; min-width: 320px; background: var(--color-canvas); }
-button, input, select, textarea { font: inherit; }
-button, input, select, textarea { min-height: 44px; }
-button { cursor: pointer; }
-:focus-visible { outline: 3px solid rgba(21, 94, 239, .32); outline-offset: 2px; }
-.mono { font-family: Bahnschrift, 'Cascadia Mono', monospace; }
+/* 曜石暗黑主题（呼应 SiliconFlow 暗夜科技官网视觉） */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --color-brand: #8B5CF6;
+  --color-brand-hover: #7C3AED;
+  --color-brand-2: #6366F1;
+  --color-brand-gradient: linear-gradient(135deg, #8B5CF6 0%, #6366F1 58%, #3B82F6 100%);
+  --color-brand-soft: rgba(139, 92, 246, 0.16);
+  --color-brand-soft-hover: rgba(139, 92, 246, 0.24);
+  --color-brand-border: rgba(139, 92, 246, 0.34);
+  --color-brand-glow: 0 8px 26px -4px rgba(139, 92, 246, 0.44);
+  --color-focus: rgba(139, 92, 246, 0.34);
+
+  --color-canvas: #09090F;
+  --color-surface: #11121B;
+  --color-surface-subtle: #171825;
+  --color-surface-muted: #1F2133;
+  --color-surface-glass: rgba(13, 14, 22, 0.78);
+  --color-aurora:
+    radial-gradient(74% 52% at 50% -12%, rgba(139, 92, 246, 0.22), rgba(79, 70, 229, 0.11) 46%, transparent 78%),
+    radial-gradient(46% 36% at 88% 8%, rgba(6, 182, 212, 0.13), transparent 72%);
+  --color-dock-fade: linear-gradient(to top, var(--color-canvas) 74%, rgba(9, 9, 15, 0.85) 88%, transparent);
+
+  --color-ink: #F4F4F8;
+  --color-ink-secondary: #C4C6D6;
+  --color-muted: #8B8EA3;
+  --color-line: rgba(255, 255, 255, 0.09);
+  --color-line-strong: rgba(255, 255, 255, 0.16);
+  --color-hover-row: rgba(139, 92, 246, 0.08);
+
+  --color-success: #34D399;
+  --color-success-soft: rgba(52, 211, 153, 0.13);
+  --color-success-border: rgba(52, 211, 153, 0.30);
+  --color-amber: #FBBF24;
+  --color-amber-soft: rgba(251, 191, 36, 0.13);
+  --color-amber-soft-hover: rgba(251, 191, 36, 0.22);
+  --color-amber-border: rgba(251, 191, 36, 0.30);
+  --color-danger: #F87171;
+  --color-danger-soft: rgba(248, 113, 113, 0.14);
+  --color-danger-soft-hover: rgba(248, 113, 113, 0.22);
+  --color-danger-border: rgba(248, 113, 113, 0.32);
+
+  --color-highlight-bg: rgba(251, 191, 36, 0.28);
+  --color-highlight-ring: rgba(251, 191, 36, 0.58);
+  --color-highlight-ink: #FEF3C7;
+
+  --color-rail-bg: #0D0E16;
+  --color-rail-border: rgba(255, 255, 255, 0.07);
+  --color-rail-ink: #C4C6D6;
+  --color-rail-muted: #8B8EA3;
+  --color-rail-hover-bg: rgba(139, 92, 246, 0.10);
+  --color-rail-active-bg: rgba(139, 92, 246, 0.18);
+  --color-rail-active-ink: #C4B5FD;
+  --color-rail-accent: #A78BFA;
+  --color-rail-admin: #C4B5FD;
+
+  --color-code-bg: #07080E;
+  --color-code-ink: #E2E8F0;
+  --color-code-border: rgba(139, 92, 246, 0.28);
+  --color-preview-stage: #0B0C14;
+  --color-backdrop: rgba(3, 4, 10, 0.64);
+
+  --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.35), 0 10px 28px -12px rgba(0, 0, 0, 0.52);
+  --shadow-floating: 0 6px 20px -4px rgba(0, 0, 0, 0.48), 0 18px 42px -14px rgba(139, 92, 246, 0.26);
+  --shadow-overlay: 0 24px 60px -12px rgba(0, 0, 0, 0.65);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }

@@ -54,8 +54,8 @@ describe('GraphView', () => {
     expect(wrapper.text()).toContain('重试')
   })
 
-  it('shows an empty graph state with retry', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 200 }))
+  it('shows the native endpoint’s empty graph state with retry', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('<div style="padding:1rem;font-family:sans-serif;color:#555;">当前子图为空，没有可展示的节点。</div>', { status: 200 }))
     readyStore()
     const wrapper = mount(GraphView, { global: { stubs: { VueFlow: { template: '<div><slot /></div>' } } } })
     await vi.waitFor(() => expect(wrapper.text()).toContain('当前没有可展示的图谱数据'))

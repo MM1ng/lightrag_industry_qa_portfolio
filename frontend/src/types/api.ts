@@ -215,11 +215,13 @@ export interface EvaluationQuestion {
   question?: string
   expects_evidence?: boolean
   answer?: string
+  answer_sha256?: string | null
   answer_status?: string
   citation_match?: boolean
   citation_trace?: Array<{ document_name?: string; page?: number; document_id?: string; chunk_id?: string; generation_id?: string }>
   negative_case_passed?: boolean
   trace_complete?: boolean
+  trace_id?: string | null
   latency_ms?: number
   failure_reason?: string | null
   [key: string]: unknown
@@ -231,8 +233,8 @@ export interface EvaluationResult {
   validation_run_id?: string | null
   finished_at?: string | null
   source?: { artifact_name?: string; schema?: string; path_available?: boolean }
-  metrics: Record<string, number | boolean>
-  gates: Record<string, boolean>
+  metrics: Record<string, number | boolean | null>
+  gates: Record<string, boolean | null>
   questions: EvaluationQuestion[]
 }
 
@@ -250,4 +252,135 @@ export interface EvaluationDashboard {
   current: EvaluationResult | null
   comparison: EvaluationComparison
   available_generations: EvaluationGeneration[]
+}
+
+export interface OnlineRateMetric {
+  numerator: number
+  denominator: number
+  value: number | null
+}
+
+export interface OnlineEvaluationSummary {
+  window_days: number
+  total_queries: number
+  answered_count: number
+  insufficient_evidence_count: number
+  refused_count: number
+  citation_presence_rate: OnlineRateMetric
+  empty_evidence_rate: OnlineRateMetric
+  refusal_rate: OnlineRateMetric
+  feedback_count: number
+  helpful_count: number
+  unhelpful_count: number
+  feedback_coverage_rate: OnlineRateMetric
+  negative_feedback_rate: OnlineRateMetric
+  latency_sample_count: number
+  latency_avg_ms: number | null
+  latency_p50_ms: number | null
+  latency_p95_ms: number | null
+  ai_evaluated_count: number
+  ai_failed_count: number
+  ai_pass_count: number
+  ai_warn_count: number
+  ai_fail_count: number
+  avg_faithfulness: number | null
+  avg_answer_relevance: number | null
+  avg_citation_support: number | null
+  avg_overall_score: number | null
+  sample_rate: number
+  judge_model: string
+  judge_configured: boolean
+}
+
+export interface OnlineEvaluationScore {
+  id: string
+  status: 'completed' | 'failed' | string
+  trigger_mode: 'manual' | 'batch' | 'sampled' | string
+  judge_model?: string | null
+  faithfulness_score?: number | null
+  answer_relevance_score?: number | null
+  citation_support_score?: number | null
+  overall_score?: number | null
+  verdict?: 'pass' | 'warn' | 'fail' | string | null
+  rationale?: string | null
+  error_message?: string | null
+  evaluated_at?: string | null
+  updated_at?: string | null
+}
+
+export interface FeedbackReviewResult {
+  answer_correct?: string | null
+  answer_complete?: string | null
+  citation_supported?: string | null
+  refusal_appropriate?: string | null
+  root_cause?: string | null
+  review_notes?: string | null
+}
+
+export interface FeedbackReviewInput {
+  answer_correct?: 'true' | 'false' | 'unknown' | 'not_applicable' | null
+  answer_complete?: 'true' | 'false' | 'unknown' | 'not_applicable' | null
+  citation_supported?: 'true' | 'false' | 'unknown' | 'not_applicable' | null
+  refusal_appropriate?: 'true' | 'false' | 'unknown' | 'not_applicable' | null
+  root_cause?:
+    | 'retrieval_failure'
+    | 'rerank_failure'
+    | 'answer_generation_failure'
+    | 'citation_failure'
+    | 'refusal_failure'
+    | 'knowledge_gap'
+    | 'question_unclear'
+    | 'unknown'
+    | null
+  review_notes?: string | null
+}
+
+export interface OnlineEvaluationRecord {
+  id: string
+  request_id: string
+  trace_id?: string | null
+  knowledge_base_id?: string | null
+  generation_id?: string | null
+  question: string
+  answer: string
+  answer_status: string
+  feedback_type?: string | null
+  feedback_reason?: string | null
+  feedback_comment?: string | null
+  citations: Array<{
+    citation_id?: string
+    document_name?: string
+    source_file?: string
+    page?: number
+    page_number?: number
+    chunk_id?: string
+  }>
+  retrieved_chunks: Array<{
+    chunk_id?: string
+    document_name?: string
+    page?: number
+    initial_rank?: number | null
+    reranked_rank?: number | null
+    score?: number | null
+    content_excerpt?: string
+  }>
+  latency_ms?: number | null
+  created_at?: string | null
+  updated_at?: string | null
+  review_result: FeedbackReviewResult
+  online_evaluation: OnlineEvaluationScore | null
+}
+
+export interface OnlineEvaluationListResponse {
+  items: OnlineEvaluationRecord[]
+  total: number
+  offset: number
+  limit: number
+}
+
+export interface OnlineEvaluationBatchResult {
+  requested: number
+  evaluated: number
+  failed: number
+  items: OnlineEvaluationRecord[]
 }

@@ -16,6 +16,7 @@ export interface AssistantMessage {
   result: QueryResult
   createdAt: string
   feedbackSubmitted?: boolean
+  stopped?: boolean
 }
 
 export type ChatMessage = UserMessage | AssistantMessage
@@ -80,8 +81,8 @@ export const useSessionStore = defineStore('session', () => {
     return message
   }
 
-  function addAssistantMessage(question: string, result: QueryResult): AssistantMessage {
-    const message: AssistantMessage = { id: makeId(), role: 'assistant', question, result, createdAt: new Date().toISOString() }
+  function addAssistantMessage(question: string, result: QueryResult, options?: { id: string; stopped?: boolean }): AssistantMessage {
+    const message: AssistantMessage = { id: options?.id ?? makeId(), role: 'assistant', question, result, createdAt: new Date().toISOString(), stopped: options?.stopped }
     messages.value.push(message)
     return message
   }

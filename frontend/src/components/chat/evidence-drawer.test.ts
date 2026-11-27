@@ -67,4 +67,112 @@ describe('EvidenceDrawer', () => {
     mount(EvidenceDrawer, { props: { visible: true, evidence: [{ ...evidence[0], document_id: null }], selectedCitationId: 'c-1' }, attachTo: document.body })
     await vi.waitFor(() => expect(document.body.textContent).toContain('当前无法打开原文，已保留引用摘录供核验。'))
   })
+
+  it('aborts stale requests and ignores late out-of-order responses when switching citations', async () => {
+    let resolveFirst!: (value: Response) => void
+    let resolveSecond!: (value: Response) => void
+    const firstSignalCapture: AbortSignal[] = []
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input)
+      if (url.includes('evidence_id=E1')) {
+        if (init?.signal) firstSignalCapture.push(init.signal)
+        return new Promise<Response>((resolve) => {
+          resolveFirst = resolve
+        })
+      }
+      return new Promise<Response>((resolve) => {
+        resolveSecond = resolve
+      })
+    })
+
+    const wrapper = mount(EvidenceDrawer, {
+      props: { visible: true, evidence, selectedCitationId: 'c-1' },
+      attachTo: document.body,
+    })
+
+    await vi.waitFor(() => expect(firstSignalCapture).toHaveLength(1))
+    await wrapper.setProps({ selectedCitationId: 'c-2' })
+    expect(firstSignalCapture[0].aborted).toBe(true)
+
+    resolveSecond(new Response(JSON.stringify({
+      document_id: 'doc-1',
+      document_name: '离心泵运行手册.pdf',
+      knowledge_base_id: 'kb-1',
+      generation_id: 'gen-1',
+      document_version: 9,
+      page: 13,
+      page_context: '第二条引用的真实上下文',
+      excerpt: '观察压力表。',
+      source_available: true,
+      source_url: '/source-file-2',
+    }), { status: 200 }))
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain('第二条引用的真实上下文'))
+
+    // 即使第一条旧请求未遵守 AbortSignal 并在第二条之后才返回，也不能覆盖新内容
+    resolveFirst(new Response(JSON.stringify({
+      document_id: 'doc-1',
+      document_name: '离心泵运行手册.pdf',
+      knowledge_base_id: 'kb-1',
+      generation_id: 'gen-1',
+      document_version: 2,
+      page: 12,
+      page_context: '第一条迟到的旧上下文',
+      excerpt: '确认入口阀门已打开。',
+      source_available: true,
+      source_url: '/source-file-1',
+    }), { status: 200 }))
+
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(document.body.textContent).toContain('第二条引用的真实上下文')
+    expect(document.body.textContent).not.toContain('第一条迟到的旧上下文')
+    expect(document.body.querySelector('a.context-button')?.getAttribute('href')).toBe('/source-file-2')
+  })
+
+  it('ignores late out-of-order failures from aborted citation requests', async () => {
+    let rejectFirst!: (reason?: unknown) => void
+    let resolveSecond!: (value: Response) => void
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      if (String(input).includes('evidence_id=E1')) {
+        return new Promise<Response>((_resolve, reject) => {
+          rejectFirst = reject
+        })
+      }
+      return new Promise<Response>((resolve) => {
+        resolveSecond = resolve
+      })
+    })
+
+    const wrapper = mount(EvidenceDrawer, {
+      props: { visible: true, evidence, selectedCitationId: 'c-1' },
+      attachTo: document.body,
+    })
+
+    await wrapper.setProps({ selectedCitationId: 'c-2' })
+
+    resolveSecond(new Response(JSON.stringify({
+      document_id: 'doc-1',
+      document_name: '离心泵运行手册.pdf',
+      knowledge_base_id: 'kb-1',
+      generation_id: 'gen-1',
+      document_version: 5,
+      page: 13,
+      page_context: '新引用正常显示',
+      excerpt: '观察压力表。',
+      source_available: true,
+      source_url: '/source-file-2',
+    }), { status: 200 }))
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain('新引用正常显示'))
+
+    rejectFirst(new Error('late network error'))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(document.body.textContent).toContain('新引用正常显示')
+    expect(document.body.textContent).not.toContain('当前无法打开原文')
+  })
 })

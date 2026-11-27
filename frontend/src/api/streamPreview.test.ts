@@ -24,4 +24,14 @@ describe('extractAnswerPreview', () => {
   it('returns an empty preview while only the envelope has arrived', () => {
     expect(extractAnswerPreview('{"status":"success","answer_points":[')).toBe('')
   })
+
+  it('hides a fragmented JSON fence and any fields outside the answer points', () => {
+    expect(extractAnswerPreview('```js')).toBe('')
+    expect(extractAnswerPreview('```json\n{"answer_points":[{"text":"先停机"}],"notes":{"text":"内部记录"}}')).toBe('先停机')
+  })
+
+  it('keeps preceding characters while a JSON escape is incomplete', () => {
+    expect(extractAnswerPreview('{"answer_points":[{"text":"间隙\\u22')).toBe('间隙')
+    expect(extractAnswerPreview('{"answer_points":[{"text":"标注\\\"')).toBe('标注"')
+  })
 })

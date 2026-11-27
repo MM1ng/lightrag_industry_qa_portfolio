@@ -10,12 +10,137 @@ const groups = [
 <template>
   <div class="prompt-groups">
     <section v-for="group in groups" :key="group.title" class="prompt-group">
-      <div class="group-heading"><span class="group-rule" /><div><span class="group-code">{{ group.code }}</span><h3>{{ group.title }}</h3></div></div>
-      <button v-for="question in group.questions" :key="question" class="prompt" @click="emit('submit', question)"><span>{{ question }}</span><b>↗</b></button>
+      <div class="group-heading">
+        <span class="group-badge" aria-hidden="true" />
+        <div>
+          <span class="group-code mono">{{ group.code }}</span>
+          <h3>{{ group.title }}</h3>
+        </div>
+      </div>
+      <div class="group-list">
+        <button
+          v-for="question in group.questions"
+          :key="question"
+          type="button"
+          class="prompt"
+          @click="emit('submit', question)"
+        >
+          <span>{{ question }}</span>
+          <b aria-hidden="true">↗</b>
+        </button>
+      </div>
     </section>
   </div>
 </template>
 
 <style scoped>
-.prompt-groups { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; } .prompt-group { min-width: 0; padding: 18px; border: 1px solid var(--color-line); border-radius: var(--radius-panel); background: var(--color-surface); } .group-heading { display: flex; gap: 10px; margin-bottom: 16px; } .group-rule { width: 3px; min-height: 38px; background: var(--color-cobalt); } .prompt-group:nth-child(2) .group-rule { background: var(--color-amber); } .prompt-group:nth-child(3) .group-rule { background: var(--color-success); } .group-code { color: var(--color-muted); font: 10px Bahnschrift, monospace; letter-spacing: .09em; } h3 { margin: 4px 0 0; font-size: 16px; } .prompt { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 54px; margin-top: 8px; padding: 9px 10px; border: 1px solid transparent; border-radius: 9px; color: var(--color-ink); background: #f6f8fa; text-align: left; line-height: 1.5; } .prompt:hover { border-color: #b8cdf5; color: var(--color-cobalt); background: var(--color-cobalt-soft); } .prompt b { color: var(--color-muted); font-size: 16px; font-weight: 400; } @media (max-width: 1050px) { .prompt-groups { grid-template-columns: 1fr; } .prompt-group { display: grid; grid-template-columns: minmax(170px, .35fr) 1fr 1fr; gap: 8px; align-items: start; } .group-heading { margin: 0; } .prompt { margin: 0; } } @media (max-width: 640px) { .prompt-group { display: block; } .group-heading { margin-bottom: 12px; } .prompt { margin-top: 8px; } }
+.prompt-groups {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 12px;
+}
+
+.prompt-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+  min-width: 0;
+  padding: 15px;
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-panel);
+}
+
+.group-heading {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.group-badge {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-brand);
+  box-shadow: 0 0 0 3px var(--color-brand-soft);
+}
+
+.prompt-group:nth-child(2) .group-badge {
+  background: var(--color-amber);
+  box-shadow: 0 0 0 3px var(--color-amber-soft);
+}
+
+.prompt-group:nth-child(3) .group-badge {
+  background: var(--color-success);
+  box-shadow: 0 0 0 3px var(--color-success-soft);
+}
+
+.group-code {
+  display: block;
+  color: var(--color-muted);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+h3 {
+  margin: 1px 0 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--color-ink);
+}
+
+.group-list {
+  display: grid;
+  flex: 1;
+  grid-auto-rows: 1fr;
+  gap: 7px;
+}
+
+.prompt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 10px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  color: var(--color-ink-secondary);
+  background: var(--color-surface-subtle);
+  text-align: left;
+  font-size: 12.5px;
+  line-height: 1.45;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.prompt:hover {
+  border-color: var(--color-brand-border);
+  color: var(--color-brand);
+  background: var(--color-brand-soft);
+}
+
+.prompt b {
+  flex: none;
+  color: var(--color-muted);
+  font-size: 13.5px;
+  font-weight: 500;
+  transition: transform 0.15s ease, color 0.15s ease;
+}
+
+.prompt:hover b {
+  color: var(--color-brand);
+  transform: translate(2px, -2px);
+}
+
+@media (max-width: 820px) {
+  .prompt-groups {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 </style>

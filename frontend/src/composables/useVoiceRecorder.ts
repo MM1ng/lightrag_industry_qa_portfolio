@@ -15,6 +15,7 @@ export interface RecordingResult {
 export interface UseVoiceRecorderOptions {
   minDurationMs?: number
   maxDurationMs?: number
+  onAutoStop?: (result: RecordingResult | null) => void
 }
 
 /**
@@ -26,7 +27,8 @@ export interface UseVoiceRecorderOptions {
  */
 export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}) {
   const minDurationMs = options.minDurationMs ?? 500
-  const maxDurationMs = options.maxDurationMs ?? 60_000
+  // Leave room for timer scheduling jitter before the server's 60 s limit.
+  const maxDurationMs = options.maxDurationMs ?? 59_000
 
   const state = ref<RecorderState>('idle')
   const errorMessage = ref('')
@@ -70,7 +72,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}) {
 
     if (maxDurationMs > 0) {
       autoStopTimer = setTimeout(() => {
-        if (state.value === 'recording') void stop()
+        if (state.value === 'recording') void stop().then((result) => options.onAutoStop?.(result))
       }, maxDurationMs)
     }
   }

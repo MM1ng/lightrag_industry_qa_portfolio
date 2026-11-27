@@ -1,38 +1,46 @@
 /**
- * Extract a readable answer preview from a partially streamed model response.
- *
- * In structured-citation mode the model streams a JSON envelope, so raw
- * fragments look like `{"status":"success","answer_points":[{"text":"维护前…"`.
- * Showing that to a reader is worse than showing nothing, so the preview keeps
- * only the `text` field values decoded and joined.
- *
- * Plain-text answers pass through unchanged: the extractor only switches on when
- * the buffer looks like the structured envelope.
+ * Keep model envelope syntax and grounding metadata out of the live preview.
+ * A token may end mid-string, so retain only the decodable part of that value.
  */
-const TEXT_FIELD = /"text"\s*:\s*"((?:[^"\\]|\\.)*)(?:"|$)/g
+const JSON_TOKEN = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))*"?|[{}\[\]:,]/g
+const ANSWER_POINTS = /"answer_points"\s*:\s*\[/
 
 export function extractAnswerPreview(raw: string): string {
-  const trimmed = raw.trimStart()
-  const looksStructured = trimmed.startsWith('{') || trimmed.includes('"answer_points"')
-  if (!looksStructured) return raw
+  const start = raw.trimStart()
+  const fenced = start.match(/^`{3}(?:json)?[ \t]*\r?\n\s*/i)
+  const envelope = fenced ? start.slice(fenced[0].length) : start
 
-  const parts: string[] = []
-  TEXT_FIELD.lastIndex = 0
-  for (;;) {
-    const match = TEXT_FIELD.exec(raw)
-    if (!match) break
-    parts.push(decodeJsonString(match[1]))
-  }
-  return parts.join('\n')
-}
+  if (/^`{1,3}(?:j(?:s(?:o(?:n)?)?)?)?[ \t]*(?:\r?\n\s*)?$/i.test(start)) return ''
+  if (!envelope.startsWith('{')) return raw
 
-function decodeJsonString(value: string): string {
-  // The newest field may be cut mid-escape; dropping the dangling backslash
-  // beats showing "\u00a" to a reader for one frame.
-  const safe = value.replace(/\\u?[0-9a-fA-F]{0,3}$/, '')
-  try {
-    return JSON.parse(`"${safe}"`) as string
-  } catch {
-    return safe
+  const match = ANSWER_POINTS.exec(envelope)
+  if (!match) return ''
+
+  const points: string[] = []
+  let depth = 1
+  let field: 'key' | 'colon' | 'value' | 'other' = 'other'
+  for (const [token] of envelope.slice(match.index + match[0].length).matchAll(JSON_TOKEN)) {
+    if (token === '{' || token === '[') {
+      depth++
+      if (depth === 2 && token === '{') field = 'key'
+      continue
+    }
+    if (token === '}' || token === ']') {
+      if (--depth === 0) break
+      continue
+    }
+    if (depth !== 2) continue
+    if (token === ',') field = 'key'
+    else if (token === ':' && field === 'colon') field = 'value'
+    else if (token.startsWith('"')) {
+      if (field === 'value') {
+        const value = token.match(/^"(?:[^"\\]|\\[\s\S])*"$/) ? token : token + '"'
+        points.push((JSON.parse(value) as string).replace(/[\uD800-\uDBFF]$/, ''))
+        field = 'other'
+      } else {
+        field = field === 'key' && token === '"text"' ? 'colon' : 'other'
+      }
+    }
   }
+  return points.join('\n')
 }

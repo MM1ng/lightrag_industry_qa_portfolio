@@ -4,13 +4,277 @@ import { ApiClient, ApiClientError } from '../../api/client'
 import { useSessionStore } from '../../app/stores/session'
 import type { KnowledgeBase, KnowledgeBaseDetail } from '../../types/api'
 
-const session = useSessionStore(); const client = new ApiClient('', () => session.adminToken); const items = ref<KnowledgeBase[]>([]); const details = ref<Record<string, KnowledgeBaseDetail>>({}); const error = ref(''); const loading = ref(false)
-async function load() { loading.value = true; error.value = ''; try { items.value = await client.listKnowledgeBases(); const loaded = await Promise.all(items.value.map(async (item) => { try { return [item.id, await client.getKnowledgeBase(item.id)] as const } catch { return null } })); details.value = Object.fromEntries(loaded.filter((item): item is readonly [string, KnowledgeBaseDetail] => item !== null)) } catch (cause) { error.value = cause instanceof ApiClientError ? cause.message : '知识库暂时无法读取。' } finally { loading.value = false } }
+const session = useSessionStore()
+const client = new ApiClient('', () => session.adminToken)
+const items = ref<KnowledgeBase[]>([])
+const details = ref<Record<string, KnowledgeBaseDetail>>({})
+const error = ref('')
+const loading = ref(false)
+
+async function load() {
+  loading.value = true
+  error.value = ''
+  try {
+    items.value = await client.listKnowledgeBases()
+    const loaded = await Promise.all(
+      items.value.map(async (item) => {
+        try {
+          return [item.id, await client.getKnowledgeBase(item.id)] as const
+        } catch {
+          return null
+        }
+      }),
+    )
+    details.value = Object.fromEntries(
+      loaded.filter((item): item is readonly [string, KnowledgeBaseDetail] => item !== null),
+    )
+  } catch (cause) {
+    error.value = cause instanceof ApiClientError ? cause.message : '知识库暂时无法读取。'
+  } finally {
+    loading.value = false
+  }
+}
+
 onMounted(load)
 </script>
 
-<template><section class="admin-page"><div class="heading"><div><span class="eyebrow">ADMIN / KNOWLEDGE BASES</span><h1>知识库</h1><p>查看当前知识库状态和文档规模；危险操作仍需要后端授权。</p></div><button class="refresh" @click="load">刷新</button></div><p v-if="error" class="error" role="alert">{{ error }}</p><div v-if="loading" class="empty" role="status">读取中…</div><div v-else class="kb-grid"><article v-for="kb in items" :key="kb.id" class="kb-card" :class="{ active: session.activeKnowledgeBaseId === kb.id }"><div class="card-top"><span class="status">{{ kb.status }}</span><span v-if="session.activeKnowledgeBaseId === kb.id" class="active-label">当前 Active</span><span class="mono">{{ kb.id.slice(0, 8) }}</span></div><h2>{{ kb.name }}</h2><p>{{ kb.description || '未设置描述' }}</p><div class="metrics"><span><b>{{ kb.document_count }}</b> 文档</span><span><b>{{ kb.active_document_count ?? 0 }}</b> 生效</span><span><b>{{ kb.chunk_count ?? 0 }}</b> chunks</span></div><p class="generation-note"><span>Active Generation</span><strong>{{ details[kb.id]?.active_vector_generation || '读取中 / 未激活' }}</strong></p><button class="select" @click="session.selectKnowledgeBase(kb.id)">{{ session.activeKnowledgeBaseId === kb.id ? '当前手册' : '设为当前手册' }}</button></article><div v-if="!items.length" class="empty">暂无可用知识库。</div></div></section></template>
+<template>
+  <section class="admin-page">
+    <div class="heading">
+      <div>
+        <span class="eyebrow">ADMIN / KNOWLEDGE BASES</span>
+        <h1>知识库</h1>
+        <p>查看知识库状态、文档清单和索引规模；危险操作仍需要后端授权。</p>
+      </div>
+      <button type="button" class="refresh" @click="load">刷新列表</button>
+    </div>
+
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <div v-else-if="loading" class="empty" role="status">读取中…</div>
+
+    <div v-else class="kb-grid">
+      <article
+        v-for="kb in items"
+        :key="kb.id"
+        class="kb-card"
+        :class="{ active: session.activeKnowledgeBaseId === kb.id }"
+      >
+        <div class="card-body">
+          <div class="card-top">
+            <span class="status" :class="{ 'status--ready': kb.status === 'ready' }">{{ kb.status }}</span>
+            <span v-if="session.activeKnowledgeBaseId === kb.id" class="active-label">当前 Active</span>
+            <span class="mono kb-id">{{ kb.id.slice(0, 8) }}</span>
+          </div>
+
+          <div>
+            <h2>{{ kb.name }}</h2>
+            <p class="kb-desc">{{ kb.description || '未设置描述' }}</p>
+          </div>
+
+          <div class="metrics">
+            <div>
+              <b class="mono">{{ kb.document_count }}</b>
+              <span>文档</span>
+            </div>
+            <div>
+              <b class="mono">{{ kb.active_document_count ?? 0 }}</b>
+              <span>生效</span>
+            </div>
+            <div>
+              <b class="mono">{{ kb.chunk_count ?? 0 }}</b>
+              <span>Chunks</span>
+            </div>
+          </div>
+
+          <p class="generation-note">
+            <span class="mono">Active Generation</span>
+            <strong class="mono">{{ details[kb.id]?.active_vector_generation || '读取中 / 未激活' }}</strong>
+          </p>
+        </div>
+
+        <div class="card-actions">
+          <RouterLink
+            class="browse"
+            :to="{ name: 'admin-kb-contents', params: { kbId: kb.id } }"
+            :aria-label="'查看内容：' + kb.name"
+          >
+            查看内容
+          </RouterLink>
+          <button type="button" class="select" @click="session.selectKnowledgeBase(kb.id)">
+            {{ session.activeKnowledgeBaseId === kb.id ? '当前手册' : '设为当前手册' }}
+          </button>
+        </div>
+      </article>
+
+      <div v-if="!items.length" class="empty">暂无可用知识库。</div>
+    </div>
+  </section>
+</template>
 
 <style scoped>
- .admin-page { max-width: 1180px; margin: 0 auto; } .heading { display: flex; justify-content: space-between; align-items: end; margin-bottom: 24px; } .eyebrow { color: var(--color-amber); font: 11px Bahnschrift, monospace; letter-spacing: .12em; } h1 { margin: 9px 0 7px; font-size: 38px; letter-spacing: -.05em; } .heading p { margin: 0; color: var(--color-muted); } .refresh, .select { min-height: 40px; padding: 0 13px; border: 1px solid var(--color-line); border-radius: var(--radius-control); color: var(--color-cobalt); background: white; font-weight: 700; } .kb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; } .kb-card { padding: 18px; border: 1px solid var(--color-line); border-radius: var(--radius-panel); background: white; box-shadow: var(--shadow-panel); } .kb-card.active { border-color: #8fb1ef; box-shadow: 0 0 0 3px var(--color-cobalt-soft); } .card-top { display: flex; align-items: center; gap: 8px; color: var(--color-muted); font-size: 11px; } .status { color: var(--color-success); font-weight: 700; } .active-label { padding: 3px 6px; border-radius: 4px; color: var(--color-cobalt); background: var(--color-cobalt-soft); font-weight: 700; } .mono { margin-left: auto; font: 10px Bahnschrift, monospace; } h2 { margin: 20px 0 5px; font-size: 19px; } .kb-card p { min-height: 42px; margin: 0; color: var(--color-muted); font-size: 13px; line-height: 1.6; } .metrics { display: flex; gap: 12px; margin: 18px 0; color: var(--color-muted); font-size: 11px; } .metrics b { display: block; color: var(--color-ink); font-size: 19px; } .generation-note { display: grid; gap: 4px; min-height: auto !important; margin: 0 0 16px !important; padding: 10px 11px; border-left: 3px solid var(--color-cobalt); background: var(--color-cobalt-soft); } .generation-note span { font: 10px Bahnschrift, monospace; letter-spacing: .06em; } .generation-note strong { color: var(--color-ink); font: 11px Bahnschrift, monospace; overflow-wrap: anywhere; } .select { width: 100%; } .empty, .error { padding: 16px; color: var(--color-muted); background: white; } .error { color: var(--color-danger); }
+.kb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(296px, 1fr));
+  gap: 16px;
+}
+
+.kb-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-panel);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-panel);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+
+.kb-card:hover {
+  border-color: var(--color-brand-border);
+  transform: translateY(-2px);
+}
+
+.kb-card.active {
+  border-color: var(--color-brand);
+  box-shadow: 0 0 0 3px var(--color-focus), var(--shadow-panel);
+}
+
+.card-body {
+  display: grid;
+  gap: 14px;
+}
+
+.card-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.status {
+  padding: 2px 9px;
+  border: 1px solid var(--color-amber-border);
+  border-radius: var(--radius-pill);
+  color: var(--color-amber);
+  background: var(--color-amber-soft);
+  font-weight: 600;
+}
+
+.status--ready {
+  border-color: var(--color-success-border);
+  color: var(--color-success);
+  background: var(--color-success-soft);
+}
+
+.active-label {
+  padding: 2px 9px;
+  border: 1px solid var(--color-brand-border);
+  border-radius: var(--radius-pill);
+  color: var(--color-brand);
+  background: var(--color-brand-soft);
+  font-weight: 600;
+}
+
+.kb-id {
+  margin-left: auto;
+  color: var(--color-muted);
+  font-size: 11px;
+}
+
+h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.kb-desc {
+  margin: 4px 0 0;
+  min-height: 38px;
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 11px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-subtle);
+  text-align: center;
+}
+
+.metrics b {
+  display: block;
+  color: var(--color-ink);
+  font-size: 17px;
+}
+
+.metrics span {
+  display: block;
+  margin-top: 2px;
+  color: var(--color-muted);
+  font-size: 11px;
+}
+
+.generation-note {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--color-brand-border);
+  border-radius: var(--radius-control);
+  background: var(--color-brand-soft);
+}
+
+.generation-note span {
+  color: var(--color-brand);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.generation-note strong {
+  color: var(--color-ink);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.card-actions > * {
+  flex: 1 1 115px;
+}
+
+.browse {
+  display: inline-grid;
+  place-items: center;
+  min-height: 38px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-control);
+  color: #ffffff;
+  background: var(--color-brand-gradient);
+  box-shadow: var(--color-brand-glow);
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 600;
+  transition: filter 0.15s ease;
+}
+
+.browse:hover {
+  filter: brightness(1.06);
+}
 </style>

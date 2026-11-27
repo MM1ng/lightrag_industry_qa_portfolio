@@ -71,3 +71,41 @@ test('graph service failure renders retry state instead of a blank iframe', asyn
   await expect(page.locator('iframe')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '重试' })).toBeVisible()
 })
+
+test('mobile navigation drawer moves focus inside immediately on open and traps Tab before first Tab press', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/chat')
+
+  await expect(page.getByRole('combobox', { name: '当前手册', exact: true })).toBeVisible()
+
+  const openButton = page.getByRole('button', { name: '打开导航', exact: true })
+  const firstDrawerLink = page.locator('#workspace-navigation a').first()
+  const mainColumn = page.locator('main.main-column')
+
+  // 1. 鼠标点击打开：在按下任何 Tab 前，焦点必须已经落入抽屉内首项
+  await openButton.click()
+  await expect(firstDrawerLink).toBeFocused()
+  await expect(mainColumn).toHaveAttribute('inert', '')
+
+  // 连续按 Tab 超过抽屉交互项数量，验证焦点始终闭环留在抽屉内
+  for (let i = 0; i < 6; i += 1) {
+    await page.keyboard.press('Tab')
+    const activeInsideDrawer = await page.evaluate(() =>
+      Boolean(document.getElementById('workspace-navigation')?.contains(document.activeElement)),
+    )
+    expect(activeInsideDrawer).toBe(true)
+  }
+
+  await page.keyboard.press('Escape')
+  await expect(mainColumn).not.toHaveAttribute('inert')
+  await expect(openButton).toBeFocused()
+
+  // 2. 键盘回车打开：同样在按下首个 Tab 前，焦点必须立即进入抽屉
+  await page.keyboard.press('Enter')
+  await expect(firstDrawerLink).toBeFocused()
+  await expect(mainColumn).toHaveAttribute('inert', '')
+
+  await page.keyboard.press('Escape')
+  await expect(mainColumn).not.toHaveAttribute('inert')
+  await expect(openButton).toBeFocused()
+})

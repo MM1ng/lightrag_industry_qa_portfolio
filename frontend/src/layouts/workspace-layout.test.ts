@@ -1,0 +1,116 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { nextTick } from 'vue'
+import WorkspaceLayout from './WorkspaceLayout.vue'
+import { getFocusableElements } from '../utils/focus'
+
+function createTestRouter() {
+  return createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/chat', component: { template: '<div>chat</div>' } },
+      { path: '/graph', component: { template: '<div>graph</div>' } },
+      { path: '/admin/login', component: { template: '<div>login</div>' } },
+    ],
+  })
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  vi.restoreAllMocks()
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input)
+    if (url.endsWith('/health')) {
+      return new Response(JSON.stringify({ status: 'ok', service: 'industrial-rag-qa' }), { status: 200 })
+    }
+    if (url.endsWith('/v1/knowledge-bases')) {
+      return new Response(
+        JSON.stringify({
+          items: [{ id: 'kb-1', name: 'Demo Bootstrap KB 2', status: 'ready', document_count: 1, active_document_count: 1 }],
+        }),
+        { status: 200 },
+      )
+    }
+    return new Response(JSON.stringify({}), { status: 200 })
+  })
+})
+
+afterEach(() => {
+  document.body.innerHTML = ''
+})
+
+describe('WorkspaceLayout mobile drawer focus and picker label', () => {
+  it('traps keyboard focus inside mobile nav drawer, sets inert on main, and restores focus to toggle button', async () => {
+    const router = createTestRouter()
+    await router.push('/chat')
+    await router.isReady()
+
+    const wrapper = mount(WorkspaceLayout, {
+      global: { plugins: [router] },
+      slots: { default: '<button type="button" id="bg-btn">背景按钮</button>' },
+      attachTo: document.body,
+    })
+
+    await vi.waitFor(() => expect(wrapper.text()).toContain('API 就绪'))
+
+    const menuButton = wrapper.get('button.mobile-menu').element as HTMLButtonElement
+    const drawer = wrapper.get('#workspace-navigation').element as HTMLElement
+    const main = wrapper.get('main.main-column').element as HTMLElement
+
+    menuButton.focus()
+    await wrapper.get('button.mobile-menu').trigger('click')
+    await nextTick()
+
+    expect(drawer.getAttribute('role')).toBe('dialog')
+    expect(drawer.getAttribute('aria-modal')).toBe('true')
+    expect(main.hasAttribute('inert')).toBe(true)
+    expect(main.getAttribute('aria-hidden')).toBe('true')
+
+    const drawerFocusables = getFocusableElements(drawer)
+    expect(drawerFocusables.length).toBeGreaterThanOrEqual(4)
+    expect(document.activeElement).toBe(drawerFocusables[0])
+
+    // 在抽屉末尾按 Tab 必须回到抽屉首元素，不能逃逸到遮罩后的背景或手册选择器
+    drawerFocusables[drawerFocusables.length - 1].focus()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(drawerFocusables[0])
+
+    // 在抽屉首元素按 Shift+Tab 必须回到抽屉末元素
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(drawerFocusables[drawerFocusables.length - 1])
+
+    // 按 Escape 关闭后移除 inert 并把焦点归还给菜单按钮
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await vi.waitFor(() => {
+      expect(drawer.classList.contains('rail--open')).toBe(false)
+      expect(drawer.hasAttribute('role')).toBe(false)
+      expect(main.hasAttribute('inert')).toBe(false)
+      expect(document.activeElement).toBe(menuButton)
+    })
+  })
+
+  it('keeps the knowledge base picker accessible name fixed to 当前手册', async () => {
+    const router = createTestRouter()
+    await router.push('/chat')
+    await router.isReady()
+
+    const wrapper = mount(WorkspaceLayout, {
+      global: { plugins: [router] },
+      attachTo: document.body,
+    })
+
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Demo Bootstrap KB 2'))
+
+    const select = wrapper.get('#kb-picker-select').element as HTMLSelectElement
+    const label = wrapper.get('#kb-picker-label').element as HTMLLabelElement
+    const visualValue = wrapper.get('.picker-value').element as HTMLElement
+
+    expect(select.getAttribute('aria-labelledby')).toBe('kb-picker-label')
+    expect(select.closest('label')).toBeNull()
+    expect(label.textContent?.trim()).toBe('当前手册')
+    expect(visualValue.getAttribute('aria-hidden')).toBe('true')
+    expect(select.selectedOptions[0]?.textContent?.trim()).toBe('Demo Bootstrap KB 2')
+  })
+})

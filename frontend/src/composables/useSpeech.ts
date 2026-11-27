@@ -23,6 +23,7 @@ export function useSpeech(synthesize: Synthesize) {
 
   let audio: HTMLAudioElement | null = null
   let objectUrl: string | null = null
+  let generation = 0
 
   function cleanup(): void {
     if (audio) {
@@ -39,9 +40,10 @@ export function useSpeech(synthesize: Synthesize) {
 
   async function speak(text: string): Promise<void> {
     const trimmed = text.trim()
-    if (!trimmed) return
+    if (!trimmed || state.value === 'synthesizing') return
 
     stop()
+    const current = generation
     state.value = 'synthesizing'
     errorMessage.value = ''
 
@@ -49,10 +51,12 @@ export function useSpeech(synthesize: Synthesize) {
     try {
       clip = await synthesize(trimmed)
     } catch {
+      if (current !== generation) return
       state.value = 'error'
       errorMessage.value = '语音合成失败，请稍后重试。'
       return
     }
+    if (current !== generation) return
     notice.value = clip.truncated
       ? `回答较长，本次朗读分 ${clip.segments} 段合成，未朗读完整内容。`
       : ''
@@ -71,8 +75,10 @@ export function useSpeech(synthesize: Synthesize) {
 
     try {
       await audio.play()
+      if (current !== generation) return
       state.value = 'playing'
     } catch {
+      if (current !== generation) return
       cleanup()
       state.value = 'error'
       errorMessage.value = '浏览器阻止了音频播放。'
@@ -80,6 +86,7 @@ export function useSpeech(synthesize: Synthesize) {
   }
 
   function stop(): void {
+    generation += 1
     cleanup()
     notice.value = ''
     state.value = 'idle'

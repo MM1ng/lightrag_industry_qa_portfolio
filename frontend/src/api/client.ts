@@ -13,6 +13,12 @@ import type {
   TranscriptionResult,
   UpdateJob,
   EvaluationDashboard,
+  FeedbackReviewInput,
+  FeedbackReviewResult,
+  OnlineEvaluationBatchResult,
+  OnlineEvaluationListResponse,
+  OnlineEvaluationRecord,
+  OnlineEvaluationSummary,
 } from '../types/api'
 
 export class ApiClientError extends Error {
@@ -34,6 +40,7 @@ type TokenProvider = () => string | null
 export type QueryStreamHandlers = {
   onStage?: (stage: string) => void
   onDelta?: (text: string) => void
+  signal?: AbortSignal
 }
 
 type QueryStreamEvent =
@@ -88,8 +95,10 @@ export class ApiClient {
         method: 'POST',
         headers,
         body: JSON.stringify({ query: question, history }),
+        signal: handlers.signal,
       })
-    } catch {
+    } catch (error) {
+      if (handlers.signal?.aborted) throw error
       throw new ApiClientError({ code: 'network_error', message: '服务暂时不可达，请检查服务状态后重试。', retryable: true }, 0)
     }
 
@@ -103,6 +112,7 @@ export class ApiClient {
     let finalPayload: unknown
 
     try {
+      readEvents:
       for (;;) {
         const { value, done } = await reader.read()
         if (done) break
@@ -116,7 +126,10 @@ export class ApiClient {
             const event = JSON.parse(dataLine.slice(6)) as QueryStreamEvent
             if (event.type === 'delta') handlers.onDelta?.(event.text)
             else if (event.type === 'stage') handlers.onStage?.(event.stage)
-            else if (event.type === 'final') finalPayload = event.payload
+            else if (event.type === 'final') {
+              finalPayload = event.payload
+              break readEvents
+            }
             else if (event.type === 'error') {
               throw new ApiClientError({ code: event.code, message: event.message, retryable: true }, response.status)
             }
@@ -228,8 +241,19 @@ export class ApiClient {
     await this.request('/v1/admin/feedback/metrics')
   }
 
-  async getKnowledgeBase(kbId: string): Promise<KnowledgeBaseDetail> {
-    return this.request<KnowledgeBaseDetail>(`/v1/knowledge-bases/${encodeURIComponent(kbId)}`)
+  async getKnowledgeBase(kbId: string, signal?: AbortSignal): Promise<KnowledgeBaseDetail> {
+    return this.request<KnowledgeBaseDetail>(`/v1/knowledge-bases/${encodeURIComponent(kbId)}`, { signal })
+  }
+
+  async listDocumentPage(kbId: string, offset: number, limit: number, signal?: AbortSignal): Promise<{
+    items: DocumentSummary[]
+    total: number
+    offset: number
+  }> {
+    const params = new URLSearchParams({ offset: String(offset), limit: String(limit) })
+    return this.request<{ items: DocumentSummary[]; total: number; offset: number }>(
+      `/v1/knowledge-bases/${encodeURIComponent(kbId)}/documents?${params.toString()}`, { signal },
+    )
   }
 
   async listDocuments(kbId: string): Promise<DocumentSummary[]> {
@@ -253,12 +277,16 @@ export class ApiClient {
     generationId?: string | null
     evidenceId?: string | null
     excerpt?: string
+    signal?: AbortSignal
   }): Promise<DocumentSource> {
     const params = new URLSearchParams({ page: String(input.page) })
     if (input.generationId) params.set('generation_id', input.generationId)
     if (input.evidenceId) params.set('evidence_id', input.evidenceId)
     if (input.excerpt) params.set('excerpt', input.excerpt)
-    return this.request<DocumentSource>(`/v1/knowledge-bases/${encodeURIComponent(input.kbId)}/documents/${encodeURIComponent(input.documentId)}/source?${params.toString()}`)
+    return this.request<DocumentSource>(
+      `/v1/knowledge-bases/${encodeURIComponent(input.kbId)}/documents/${encodeURIComponent(input.documentId)}/source?${params.toString()}`,
+      { signal: input.signal },
+    )
   }
 
   async replaceDocument(kbId: string, documentId: string, file: File): Promise<unknown> {
@@ -290,6 +318,65 @@ export class ApiClient {
     if (compareGenerationId) params.set('compare_generation_id', compareGenerationId)
     const suffix = params.toString() ? `?${params.toString()}` : ''
     return this.request<EvaluationDashboard>(`/v1/admin/evaluation/knowledge-bases/${encodeURIComponent(kbId)}${suffix}`)
+  }
+
+  async getOnlineEvaluationSummary(kbId?: string | null, generationId?: string | null, days = 30): Promise<OnlineEvaluationSummary> {
+    const params = new URLSearchParams({ days: String(days) })
+    if (kbId) params.set('knowledge_base_id', kbId)
+    if (generationId) params.set('generation_id', generationId)
+    return this.request<OnlineEvaluationSummary>(`/v1/admin/evaluation/online/summary?${params.toString()}`)
+  }
+
+  async listOnlineEvaluationRecords(input: {
+    knowledgeBaseId?: string | null
+    generationId?: string | null
+    answerStatus?: string
+    feedbackType?: string
+    evalStatus?: string
+    verdict?: string
+    days?: number
+    offset?: number
+    limit?: number
+  } = {}): Promise<OnlineEvaluationListResponse> {
+    const params = new URLSearchParams()
+    if (input.knowledgeBaseId) params.set('knowledge_base_id', input.knowledgeBaseId)
+    if (input.generationId) params.set('generation_id', input.generationId)
+    if (input.answerStatus) params.set('answer_status', input.answerStatus)
+    if (input.feedbackType) params.set('feedback_type', input.feedbackType)
+    if (input.evalStatus) params.set('eval_status', input.evalStatus)
+    if (input.verdict) params.set('verdict', input.verdict)
+    if (input.days !== undefined) params.set('days', String(input.days))
+    if (input.offset !== undefined) params.set('offset', String(input.offset))
+    if (input.limit !== undefined) params.set('limit', String(input.limit))
+    const suffix = params.toString() ? `?${params.toString()}` : ''
+    return this.request<OnlineEvaluationListResponse>(`/v1/admin/evaluation/online/records${suffix}`)
+  }
+
+  async evaluateOnlineRecord(recordId: string, force = false): Promise<OnlineEvaluationRecord> {
+    return this.request<OnlineEvaluationRecord>(`/v1/admin/evaluation/online/records/${encodeURIComponent(recordId)}/evaluate`, {
+      method: 'POST',
+      body: JSON.stringify({ force }),
+    })
+  }
+
+  async evaluateOnlineBatch(input: {
+    knowledge_base_id?: string | null
+    generation_id?: string | null
+    feedback_type?: string | null
+    limit?: number
+    only_unscored?: boolean
+  }): Promise<OnlineEvaluationBatchResult> {
+    return this.request<OnlineEvaluationBatchResult>('/v1/admin/evaluation/online/evaluate-batch', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    })
+  }
+
+  async submitFeedbackReview(recordId: string, input: FeedbackReviewInput): Promise<{ id: string; review_result: FeedbackReviewResult }> {
+    return this.request<{ id: string; review_result: FeedbackReviewResult }>(
+      `/v1/admin/feedback/${encodeURIComponent(recordId)}/review`,
+      { method: 'PATCH', body: JSON.stringify(input) },
+    )
   }
 
   async getGraphOverview(kbId: string, limit = 50): Promise<GraphPayload> {

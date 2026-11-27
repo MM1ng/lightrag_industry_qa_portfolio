@@ -27,6 +27,17 @@ beforeEach(() => {
 })
 
 describe('useVoiceRecorder', () => {
+  it('delivers an automatically stopped recording', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn().mockResolvedValue(fakeStream()) } })
+    const onAutoStop = vi.fn()
+    const recorder = useVoiceRecorder({ minDurationMs: 0, maxDurationMs: 1000, onAutoStop })
+    await recorder.start()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(onAutoStop).toHaveBeenCalledOnce()
+    expect(onAutoStop.mock.calls[0][0].blob.size).toBeGreaterThan(0)
+    vi.useRealTimers()
+  })
   it('starts idle', () => {
     const recorder = useVoiceRecorder()
     expect(recorder.state.value).toBe('idle')

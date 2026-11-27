@@ -57,14 +57,38 @@ describe('chat workbench', () => {
     await wrapper.get('form').trigger('submit')
     expect(wrapper.get('textarea').attributes('disabled')).toBeDefined()
 
-    push(`data: ${JSON.stringify({ type: 'delta', text: '结论：' })}\n\n`)
-    await vi.waitFor(() => expect(wrapper.text()).toContain('生成中 · 未校验'))
+    const card = wrapper.get('.answer-card').element
+    push(`data: ${JSON.stringify({ type: 'stage', stage: 'generating' })}\n\n`)
+    push(`data: ${JSON.stringify({ type: 'delta', text: '{"answer_points":[{"text":"结论：' })}\n\n`)
+    await vi.waitFor(() => expect(wrapper.get('.answer-body').text()).toBe('结论：'))
+    expect(wrapper.text()).toContain('正在生成 · 引用待核验')
     push(`data: ${JSON.stringify({ type: 'final', payload: result })}\n\n`)
-    close()
 
     await vi.waitFor(() => expect(wrapper.text()).toContain('请先停机。'))
     expect(wrapper.text()).toContain('可执行回答')
-    expect(wrapper.text()).not.toContain('生成中 · 未校验')
+    expect(wrapper.get('.answer-card').element).toBe(card)
+    expect(wrapper.text()).not.toContain('正在生成 · 引用待核验')
+    wrapper.unmount()
+  })
+
+  it('aborts generation and removes unverified text when the reader stops it', async () => {
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({ start(value) { controller = value } })
+    const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body))
+    const store = readyStore()
+    const wrapper = mount(ChatView)
+    await wrapper.get('textarea').setValue('泵为什么振动？')
+    await wrapper.get('form').trigger('submit')
+    controller.enqueue(new TextEncoder().encode('data: {"type":"delta","text":"过程片段"}\n\n'))
+    await vi.waitFor(() => expect(wrapper.get('.answer-body').text()).toBe('过程片段'))
+    await wrapper.get('.send--stop').trigger('click')
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    expect(wrapper.text()).toContain('已停止生成')
+    expect(wrapper.text()).not.toContain('过程片段')
+    expect(wrapper.get('textarea').attributes('disabled')).toBeUndefined()
+    expect(store.historyForQuery()).toEqual([{ role: 'user', content: '泵为什么振动？' }])
+    controller.close()
+    wrapper.unmount()
   })
 
   it('clears the composer after submitting a high-frequency prompt', async () => {
@@ -74,6 +98,16 @@ describe('chat workbench', () => {
     await wrapper.findComponent(HighFrequencyPrompts).get('button').trigger('click')
     await vi.waitFor(() => expect(wrapper.text()).toContain('请先停机。'))
     expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('preserves an unsent draft when a suggested question is submitted', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(sseFinal(result))
+    readyStore()
+    const wrapper = mount(ChatView)
+    await wrapper.get('textarea').setValue('尚未发送的草稿')
+    await wrapper.findComponent(HighFrequencyPrompts).get('button').trigger('click')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('请先停机。'))
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('尚未发送的草稿')
   })
 
   it('clears the typed question after submitting', async () => {
