@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -36,6 +37,8 @@ from industrial_rag.claim_citation_pruning import prune_claim_citations
 from industrial_rag.config import (
     DEFAULT_FEEDBACK_RATE_LIMIT_PER_MINUTE,
     DEFAULT_PUBLIC_RATE_LIMIT_PER_MINUTE,
+    DEFAULT_VOICE_MAX_AUDIO_BYTES,
+    DEFAULT_VOICE_RATE_LIMIT_PER_MINUTE,
     Settings,
 )
 from industrial_rag.db.session import close_db, get_session, init_db
@@ -45,6 +48,7 @@ from industrial_rag.operational_metrics import operational_metrics
 from industrial_rag.rate_limit import (
     BUCKET_DEFAULT,
     BUCKET_FEEDBACK,
+    BUCKET_VOICE,
     AnonymousRateLimiter,
 )
 from industrial_rag.routers import (
@@ -68,6 +72,40 @@ from industrial_rag.services.answer_feedback_service import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class VoiceUploadLimitMiddleware:
+    """Bound the complete multipart body before Starlette parses it."""
+
+    def __init__(self, app: Any, settings_for_request: Callable[[], Any]) -> None:
+        self.app = app
+        self.settings_for_request = settings_for_request
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope['type'] != 'http' or scope['method'] != 'POST' or scope['path'] != '/v1/voice/transcribe':
+            await self.app(scope, receive, send)
+            return
+        settings = self.settings_for_request()
+        limit = int(getattr(settings, 'voice_max_audio_bytes', DEFAULT_VOICE_MAX_AUDIO_BYTES)) + 65536
+        messages = []
+        size = 0
+        while True:
+            message = await receive()
+            if message['type'] == 'http.disconnect':
+                return
+            size += len(message.get('body', b''))
+            if size > limit:
+                response = JSONResponse({'code': 'VOICE_AUDIO_TOO_LARGE', 'message': '录音请求过大。'}, status_code=413)
+                await response(scope, receive, send)
+                return
+            messages.append(message)
+            if not message.get('more_body', False):
+                break
+        async def replay() -> Any:
+            if messages:
+                return messages.pop(0)
+            return await receive()
+        await self.app(scope, replay, send)
 
 QueryText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 HistoryContent = Annotated[str, StringConstraints(min_length=1, max_length=2000)]
@@ -142,6 +180,7 @@ class QueryResponse(BaseModel):
     retrieved_chunk_ids: list[str] = []
     shadow_audit: dict[str, Any] | None = None
     generation_id: str | None = None
+    partial_reason: str | None = None
     evidence: list[EvidenceResponse] = []
 
 
@@ -332,6 +371,7 @@ def _queue_answer_snapshot(
     question: str,
     response: QueryResponse,
     retrieval_trace: Any = None,
+    settings: Any = None,
 ) -> None:
     answer_status = _snapshot_answer_status(response.status)
     if answer_status not in ELIGIBLE_ANSWER_STATUSES:
@@ -347,6 +387,8 @@ def _queue_answer_snapshot(
         answer_status=answer_status,
         citations=[citation.model_dump(exclude_none=True) for citation in response.citations],
         retrieved_chunks=extract_retrieved_chunk_summaries(retrieval_trace),
+        latency_ms=response.latency_ms,
+        settings=settings,
     )
 
 
@@ -462,6 +504,78 @@ def _claims_and_runtime_citations(
     retained_ids = {str(item.get("citation_id")) for item in selection.citations}
     projected = [citation for citation in citations if citation.citation_id in retained_ids]
     return claims, projected
+
+
+def _project_kb_answer(
+    result: QueryResult,
+    *,
+    generation_id: str,
+    citation_document_ids: Mapping[str, str],
+    request_id: str,
+    trace_id: str,
+    latency_ms: int,
+    audit: dict[str, Any] | None,
+) -> QueryResponse:
+    """Build public text and links from the same surviving evidence bindings."""
+    base = {
+        "request_id": request_id, "trace_id": trace_id, "latency_ms": latency_ms,
+        "retrieved_chunk_ids": list(result.retrieval_chunk_ids), "shadow_audit": audit,
+        "generation_id": generation_id,
+    }
+    if result.answer_status == "safety_blocked":
+        return QueryResponse(**base, status="safety_blocked", answer=_ERRORS["SAFETY_POLICY_BLOCKED"][1],
+                             claims=[], citations=[])
+
+    bindings = result.citation_evidence_ids
+    if bindings and len(bindings) != len(result.citations):
+        raise ValueError("Citation evidence bindings have the wrong cardinality")
+    raw = [
+        _citation_response(citation, index, generation_id=generation_id,
+                           document_id=citation_document_ids.get(citation.source_file),
+                           evidence_id=bindings[index - 1] if bindings else f"E{index}")
+        for index, citation in enumerate(result.citations, 1)
+    ]
+    # Public citations must be addressable in this knowledge base.
+    raw = [item for item in raw if item.document_id]
+    claims, citations = _claims_and_runtime_citations(
+        result, raw, expected_generation_id=generation_id
+    )
+    claims = [claim for claim in claims if claim.citation_ids and claim.text.strip()]
+    if (
+        result.answer_status == "insufficient_evidence"
+        or result.answer == INSUFFICIENT_EVIDENCE_MESSAGE
+        or not claims
+    ):
+        explanation = INSUFFICIENT_EVIDENCE_MESSAGE
+        if result.unresolved_requirements:
+            explanation += "当前无法确认：" + "、".join(result.unresolved_requirements) + "。"
+        return QueryResponse(**base, status="insufficient_evidence", answer=explanation,
+                             claims=[], citations=[])
+
+    numbers = {citation.citation_id: index for index, citation in enumerate(citations, 1)}
+    claims = [
+        claim.model_copy(update={
+            "text": re.sub(r"\[\d+\]", "", claim.text).strip()
+            + "".join(f"[{numbers[key]}]" for key in claim.citation_ids if key in numbers),
+            "evidence_ids": [item.evidence_id for item in citations
+                             if item.citation_id in claim.citation_ids and item.evidence_id],
+        })
+        for claim in claims
+    ]
+    dropped = len(claims) < len(result.answer_points)
+    status = "partial_answer" if dropped or result.answer_status == "partial_answer" else "success"
+    partial_reason = None
+    if status == "partial_answer":
+        partial_reason = (
+            "当前手册证据尚不足以确认：" + "、".join(result.unresolved_requirements) + "。"
+            if result.unresolved_requirements
+            else "当前手册证据仅支持以下结论，其余内容尚未核实。"
+        )
+    return QueryResponse(
+        **base, status=status, answer="\n".join(claim.text for claim in claims),
+        claims=claims, citations=citations, partial_reason=partial_reason,
+        evidence=_evidence_for_result(result, citations, generation_id=generation_id),
+    )
 
 
 def _evidence_for_result(
@@ -694,12 +808,15 @@ def _build_anonymous_rate_limiter(settings: Settings | None) -> AnonymousRateLim
             if settings is not None
             else DEFAULT_FEEDBACK_RATE_LIMIT_PER_MINUTE
         ),
+        voice_limit=(settings.voice_rate_limit_per_minute if settings is not None else DEFAULT_VOICE_RATE_LIMIT_PER_MINUTE),
         window_seconds=60.0,
     )
 
 
 def _anonymous_rate_limit_bucket(request: Request) -> str:
     """Return the bucket an anonymous request draws from."""
+    if request.method == "POST" and request.url.path in {"/v1/voice/transcribe", "/v1/voice/speak"}:
+        return BUCKET_VOICE
     if request.method == "POST" and request.url.path == _FEEDBACK_PATH:
         return BUCKET_FEEDBACK
     return BUCKET_DEFAULT
@@ -906,42 +1023,48 @@ async def _query_event_stream(
             events.put_nowait(text)
 
     task = asyncio.create_task(runner(_on_delta))
-    yield _sse_event({"type": "stage", "stage": "retrieving"})
-    generating = False
-    last_keepalive = time.monotonic()
-    while True:
-        if task.done() and events.empty():
-            break
-        try:
-            text = await asyncio.wait_for(events.get(), timeout=_SSE_POLL_SECONDS)
-        except TimeoutError:
-            if time.monotonic() - last_keepalive >= _SSE_KEEPALIVE_SECONDS:
-                last_keepalive = time.monotonic()
-                yield b": keep-alive\n\n"
-            continue
-        if not generating:
-            generating = True
-            yield _sse_event({"type": "stage", "stage": "generating"})
-        yield _sse_event({"type": "delta", "text": text})
     try:
-        payload = await task
-    except AppError as error:
-        code = getattr(error.code, "value", str(error.code))
-        yield _sse_event(
-            {"type": "error", "code": code, "message": error.message}
-        )
-        return
-    except Exception:
-        logger.exception("streaming query failed")
-        yield _sse_event(
-            {
-                "type": "error",
-                "code": "INTERNAL_ERROR",
-                "message": "查询没有完成，请稍后重试。",
-            }
-        )
-        return
-    yield _sse_event({"type": "final", "payload": payload})
+        yield _sse_event({"type": "stage", "stage": "retrieving"})
+        generating = False
+        last_keepalive = time.monotonic()
+        while True:
+            if task.done() and events.empty():
+                break
+            try:
+                text = await asyncio.wait_for(events.get(), timeout=_SSE_POLL_SECONDS)
+            except TimeoutError:
+                if time.monotonic() - last_keepalive >= _SSE_KEEPALIVE_SECONDS:
+                    last_keepalive = time.monotonic()
+                    yield b": keep-alive\n\n"
+                continue
+            if not generating:
+                generating = True
+                yield _sse_event({"type": "stage", "stage": "generating"})
+            yield _sse_event({"type": "delta", "text": text})
+        try:
+            payload = await task
+        except AppError as error:
+            code = getattr(error.code, "value", str(error.code))
+            yield _sse_event(
+                {"type": "error", "code": code, "message": error.message}
+            )
+            return
+        except Exception:
+            logger.exception("streaming query failed")
+            yield _sse_event(
+                {
+                    "type": "error",
+                    "code": "INTERNAL_ERROR",
+                    "message": "查询没有完成，请稍后重试。",
+                }
+            )
+            return
+        yield _sse_event({"type": "final", "payload": payload})
+    finally:
+        # A disconnected client must release the model request and its runtime lock.
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1141,6 +1264,7 @@ def create_app(
             application.state.resolved_settings = None
 
     application = FastAPI(lifespan=lifespan)
+    application.add_middleware(VoiceUploadLimitMiddleware, settings_for_request=lambda: getattr(application.state, 'resolved_settings', None) or settings)
     # Computed eagerly so tests and non-lifespan clients observe the same
     # fail-closed default; lifespan recomputes it from resolved settings.
     application.state.allow_insecure_local_dev = _insecure_local_dev_enabled(settings)
@@ -1631,51 +1755,15 @@ def create_app(
             and request.headers.get("x-debug-audit") == "1"
             else None
         )
-        if result.answer == INSUFFICIENT_EVIDENCE_MESSAGE or not result.citations:
-            response = QueryResponse(
-                request_id=request_id,
-                trace_id=trace_id,
-                status="insufficient_evidence",
-                answer=INSUFFICIENT_EVIDENCE_MESSAGE,
-                citations=[],
-                claims=[],
-                latency_ms=latency_ms,
-                retrieved_chunk_ids=list(result.retrieval_chunk_ids),
-                shadow_audit=audit,
-                generation_id=execution.generation_id,
-            )
-        else:
-            citations = [
-                _citation_response(
-                    citation,
-                    index,
-                    generation_id=execution.generation_id,
-                    document_id=execution.citation_document_ids.get(citation.source_file),
-                    evidence_id=f"E{index}",
-                )
-                for index, citation in enumerate(result.citations, start=1)
-            ]
-            claims, projected_citations = _claims_and_runtime_citations(
-                result,
-                citations,
-                allow_legacy_fallback=False,
-                expected_generation_id=execution.generation_id,
-            )
-            response = QueryResponse(
-                request_id=request_id,
-                trace_id=trace_id,
-                status=result.answer_status,
-                answer=result.answer,
-                citations=projected_citations,
-                claims=claims,
-                latency_ms=latency_ms,
-                retrieved_chunk_ids=list(result.retrieval_chunk_ids),
-                shadow_audit=audit,
-                generation_id=execution.generation_id,
-                evidence=_evidence_for_result(
-                    result, projected_citations, generation_id=execution.generation_id
-                ),
-            )
+        response = _project_kb_answer(
+            result,
+            generation_id=execution.generation_id,
+            citation_document_ids=execution.citation_document_ids,
+            request_id=request_id,
+            trace_id=trace_id,
+            latency_ms=latency_ms,
+            audit=audit,
+        )
         from industrial_rag.services.retrieval_trace_service import (
             RetrievalTraceService,
         )
@@ -1697,6 +1785,7 @@ def create_app(
                 question=payload.query,
                 response=response,
                 retrieval_trace=execution.result.retrieval_trace,
+                settings=base_settings,
             )
         return response
 
@@ -1720,7 +1809,6 @@ def create_app(
         kb_id: str,
         payload: QueryRequest,
         request: Request,
-        background_tasks: BackgroundTasks,
     ) -> StreamingResponse:
         """Same query as ``/query``, delivered as server-sent events.
 
@@ -1729,6 +1817,7 @@ def create_app(
         """
 
         async def _runner(on_delta: Callable[[str], None]) -> dict[str, Any]:
+            background_tasks = BackgroundTasks()
             response = await _execute_kb_query(
                 kb_id,
                 payload,
@@ -1736,6 +1825,8 @@ def create_app(
                 background_tasks=background_tasks,
                 on_delta=on_delta,
             )
+            # A client can submit feedback or close its connection on the final event.
+            await background_tasks()
             if isinstance(response, JSONResponse):
                 return {"error": json.loads(response.body)}
             return jsonable_encoder(response)

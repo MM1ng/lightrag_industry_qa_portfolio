@@ -30,6 +30,7 @@ def _app(
     *,
     public_limit: int = 3,
     feedback_limit: int = 1,
+    voice_limit: int = 1,
     trust_proxy_headers: bool = False,
     with_credentials: bool = True,
 ) -> object:
@@ -40,6 +41,7 @@ def _app(
         admin_api_key=_ADMIN_KEY if with_credentials else None,
         public_rate_limit_per_minute=public_limit,
         feedback_rate_limit_per_minute=feedback_limit,
+        voice_rate_limit_per_minute=voice_limit,
         trust_proxy_headers=trust_proxy_headers,
     )
     app = create_app(settings=settings, runtime_factory=lambda _: _Runtime())
@@ -49,6 +51,14 @@ def _app(
     app.state.resolved_settings = settings
     app.state.runtime = None
     return app
+
+
+def test_voice_routes_share_configured_bucket_independent_of_default() -> None:
+    app = _app(public_limit=3, voice_limit=1)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        assert client.post('/v1/voice/speak', json={'text': 'a'}).status_code != 429
+        assert client.post('/v1/voice/transcribe').status_code == 429
+        assert client.get(_PUBLIC_PATH).status_code != 429
 
 
 class _FakeClock:

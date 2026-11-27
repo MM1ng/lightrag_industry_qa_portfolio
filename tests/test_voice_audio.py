@@ -105,6 +105,15 @@ class TestStreamedHeaders:
         with wave.open(io.BytesIO(merged), "rb") as handle:
             assert handle.getnframes() == 55
 
+    def test_single_streamed_clip_carries_the_actual_duration(self) -> None:
+        clip = streamed(pcm_clip(frames=40))
+        result = join_wav_clips([clip])
+        assert result is not None
+        assert int.from_bytes(result[4:8], "little") == len(result) - 8
+        with wave.open(io.BytesIO(result), "rb") as handle:
+            assert handle.getnframes() == 40
+        assert _frames(result) == _frames(pcm_clip(frames=40))
+
     def test_playable_by_the_stdlib_reader(self) -> None:
         merged = join_wav_clips([streamed(pcm_clip(frames=20)) for _ in range(3)])
         with wave.open(io.BytesIO(merged), "rb") as handle:

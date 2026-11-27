@@ -133,15 +133,15 @@ def join_wav_clips(clips: list[bytes]) -> bytes | None:
 
     if not clips:
         return b""
-    if len(clips) == 1:
+    if len(clips) == 1 and int.from_bytes(clips[0][4:8], "little") == len(clips[0]) - 8:
         return clips[0]
-    if not is_stitchable(clips):
-        return None
 
     parsed = [wav_clip(clip) for clip in clips]
     if any(clip is None for clip in parsed):
-        return None
+        return clips[0] if len(clips) == 1 else None
     typed = [clip for clip in parsed if clip is not None]
+    if len({clip.signature for clip in typed}) != 1:
+        return None
 
     first = typed[0]
     frames = b"".join(clip.frames for clip in typed)

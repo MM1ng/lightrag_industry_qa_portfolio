@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import json
 import os
 
 import pytest
@@ -113,6 +114,62 @@ def test_helpful_feedback_submit_success() -> None:
     assert response.status_code == 200
     assert response.json()["feedback_type"] == "helpful"
     assert response.json()["question"] == "问题-req-helpful"
+
+
+def test_streamed_answer_can_receive_feedback(monkeypatch) -> None:
+    from industrial_rag.config import Settings
+    from industrial_rag.lightrag_service import INSUFFICIENT_EVIDENCE_MESSAGE, QueryResult
+    from industrial_rag.services.query_application_service import (
+        GenerationQueryResult,
+        QueryApplicationService,
+    )
+
+    async def query_active(self, kb_id, question, **kwargs):
+        return GenerationQueryResult(
+            "generation-real", "gfixturetest", 1,
+            QueryResult(answer=INSUFFICIENT_EVIDENCE_MESSAGE, citations=(), mode="mix"),
+            {},
+        )
+
+    monkeypatch.setattr(QueryApplicationService, "query_active", query_active)
+    app = _make_app()
+    app.state.runtime_manager = object()
+    app.state.resolved_settings = Settings(api_key="offline-test-key")
+
+    feedback_at_final = []
+
+    async def inspect_final(scope, receive, send):
+        async def inspect_frame(message):
+            frame = message.get("body", b"")
+            if frame.startswith(b"data: "):
+                event = json.loads(frame[6:])
+                if event["type"] == "final":
+                    async with AsyncClient(
+                        transport=ASGITransport(app=app), base_url="http://test"
+                    ) as client:
+                        feedback_at_final.append(await client.post(
+                            "/v1/feedback",
+                            json={"request_id": event["payload"]["request_id"],
+                                  "feedback_type": "helpful"},
+                        ))
+            await send(message)
+        await app(scope, receive, inspect_frame)
+
+    async def _test():
+        async with AsyncClient(
+            transport=ASGITransport(app=inspect_final), base_url="http://test"
+        ) as client:
+            stream = await client.post(
+                "/v1/knowledge-bases/kb-real/query/stream",
+                json={"query": "What does the manual say?"},
+            )
+            assert stream.status_code == 200
+            events = [json.loads(line[6:]) for line in stream.text.splitlines()
+                      if line.startswith("data: ")]
+            assert events[-1]["type"] == "final"
+    _run(_test())
+    assert [response.status_code for response in feedback_at_final] == [200]
+    assert feedback_at_final[0].json()["feedback_type"] == "helpful"
 
 
 def test_unversioned_feedback_alias_is_available() -> None:
@@ -295,3 +352,54 @@ def test_admin_can_export_bounded_json_and_csv() -> None:
     assert csv_response.status_code == 200
     parsed = list(csv.DictReader(io.StringIO(csv_response.text)))
     assert parsed[0]["question"] == "问题-req-export"
+
+
+@pytest.mark.parametrize("bound", [True, False])
+def test_partial_answer_keeps_only_supported_points(monkeypatch, bound) -> None:
+    from industrial_rag.answer_grounding import AnswerPoint
+    from industrial_rag.citation_formatter import Citation
+    from industrial_rag.config import Settings
+    from industrial_rag.lightrag_service import QueryResult
+    from industrial_rag.services.query_application_service import (
+        GenerationQueryResult,
+        QueryApplicationService,
+    )
+
+    async def query_active(self, kb_id, question, **kwargs):
+        return GenerationQueryResult("generation-1", "gfixturetest", 1, QueryResult(
+            answer="允许 0.005 英寸。[2] 未核实的附加结论。",
+            citations=(Citation("manual.pdf", 11, "supported-chunk"),),
+            mode="mix",
+            answer_status="partial_answer",
+            citation_evidence_ids=("E2",),
+            answer_points=(
+                AnswerPoint("P1", "允许 0.005 英寸。[2]", ("E2" if bound else "E9",), "supported"),
+                AnswerPoint("P2", "未核实的附加结论。", (), "unsupported"),
+            ),
+        ), {"manual.pdf": "document-1"})
+
+    monkeypatch.setattr(QueryApplicationService, "query_active", query_active)
+    app = _make_app()
+    app.state.runtime_manager = object()
+    app.state.resolved_settings = Settings(api_key="offline-test-key")
+
+    async def check():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            path = "/v1/knowledge-bases/kb-real/query"
+            response = await client.post(path, json={"query": "What does the manual say?"})
+            stream = await client.post(path + "/stream", json={"query": "What does the manual say?"})
+        data = response.json()
+        final = [json.loads(line[6:]) for line in stream.text.splitlines() if line.startswith("data: ")][-1]["payload"]
+        for item in (data, final):
+            assert "未核实" not in item["answer"]
+            if bound:
+                assert item["status"] == "partial_answer"
+                assert item["citations"][0]["page"] == 11
+                assert item["answer"].endswith("[1]")
+                assert item["partial_reason"]
+            else:
+                assert item["status"] == "insufficient_evidence"
+                assert item["answer"]
+                assert not item["citations"] and not item["claims"]
+
+    _run(check())

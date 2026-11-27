@@ -34,6 +34,7 @@ class AnswerFeedbackRepository:
         answer_status: str,
         citations: list[dict],
         retrieved_chunks: list[dict],
+        latency_ms: float | None = None,
     ) -> AnswerFeedbackRecord:
         existing = await self.get_by_request_id(request_id)
         if existing is not None:
@@ -49,6 +50,7 @@ class AnswerFeedbackRepository:
             answer_status=answer_status,
             citations=citations,
             retrieved_chunks=retrieved_chunks,
+            latency_ms=None if latency_ms is None else float(latency_ms),
         )
         self._session.add(record)
         await self._session.flush()

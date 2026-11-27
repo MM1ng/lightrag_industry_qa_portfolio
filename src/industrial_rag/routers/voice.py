@@ -213,21 +213,14 @@ async def speak(request: Request, payload: dict = Body(...)) -> Response:
         # for are not: discarding them would charge the account and answer nothing.
         truncated = True
 
-    if len(clips) == 1:
-        audio = clips[0]
-    else:
-        joined = join_wav_clips(clips)
-        if joined is None:
-            # Not PCM, or mixed formats: returning the first clip is a smaller
-            # answer, returning the bytes glued together is a broken download.
-            logger.warning(
-                "voice clips are not stitchable (%d clips); serving the first only",
-                len(clips),
-            )
-            audio = clips[0]
-            truncated = True
-        else:
-            audio = joined
+    audio = join_wav_clips(clips)
+    if audio is None:
+        logger.warning(
+            "voice clips are not stitchable (%d clips); serving the first only",
+            len(clips),
+        )
+        audio = join_wav_clips(clips[:1]) or clips[0]
+        truncated = True
 
     headers = {
         "Cache-Control": "no-store",

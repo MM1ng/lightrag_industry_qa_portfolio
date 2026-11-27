@@ -71,6 +71,8 @@ class AnswerFeedbackService:
         answer_status: str,
         citations: list[dict],
         retrieved_chunks: list[dict],
+        latency_ms: float | None = None,
+        settings: Any = None,
     ) -> None:
         if answer_status not in ELIGIBLE_ANSWER_STATUSES:
             return
@@ -87,10 +89,24 @@ class AnswerFeedbackService:
                     answer_status=answer_status,
                     citations=_bounded_json_list(citations),
                     retrieved_chunks=_sanitize_retrieved_chunks(retrieved_chunks),
+                    latency_ms=latency_ms,
                 )
         except Exception as error:  # best effort by contract
             logger.warning(
                 "Answer feedback snapshot write failed request_id=%s error_type=%s",
+                request_id,
+                type(error).__name__,
+            )
+            return
+        try:
+            from industrial_rag.services.online_evaluation_service import (
+                schedule_sampled_online_evaluation,
+            )
+
+            schedule_sampled_online_evaluation(request_id, settings=settings)
+        except Exception as error:  # best effort by contract
+            logger.warning(
+                "Online evaluation scheduling failed request_id=%s error_type=%s",
                 request_id,
                 type(error).__name__,
             )

@@ -172,6 +172,10 @@ class Settings:
     validation_artifact_dir: Path = PROJECT_ROOT / "artifacts" / "validation-runs"
     validation_max_age_seconds: int = 3600
     retrieval_trace_ttl_seconds: int = 86_400
+    online_eval_sample_rate: float = 0.0
+    online_eval_judge_model: str | None = None
+    online_eval_timeout_seconds: float = 45.0
+    online_eval_max_concurrency: int = 2
     # Anonymous browser surface limits (requests/minute/client, 0 disables).
     public_rate_limit_per_minute: int = DEFAULT_PUBLIC_RATE_LIMIT_PER_MINUTE
     feedback_rate_limit_per_minute: int = DEFAULT_FEEDBACK_RATE_LIMIT_PER_MINUTE
@@ -249,6 +253,12 @@ class Settings:
             raise ValueError("IRA_PUBLIC_RATE_LIMIT_PER_MINUTE 不能为负数")
         if self.feedback_rate_limit_per_minute < 0:
             raise ValueError("IRA_FEEDBACK_RATE_LIMIT_PER_MINUTE 不能为负数")
+        if not 0.0 <= self.online_eval_sample_rate <= 1.0:
+            raise ValueError("ONLINE_EVAL_SAMPLE_RATE 必须在 0.0 到 1.0 之间")
+        if self.online_eval_timeout_seconds <= 0:
+            raise ValueError("ONLINE_EVAL_TIMEOUT_SECONDS 必须为正数")
+        if self.online_eval_max_concurrency < 1:
+            raise ValueError("ONLINE_EVAL_MAX_CONCURRENCY 不能小于 1")
 
     @property
     def llm_models(self) -> tuple[str, ...]:
@@ -519,6 +529,23 @@ class Settings:
             values.get("IRA_TRUST_PROXY_HEADERS") or ""
         ).strip().lower() in {"1", "true", "yes", "on"}
 
+        online_eval_sample_rate = _voice_float(
+            "ONLINE_EVAL_SAMPLE_RATE",
+            0.0,
+            exclusive_minimum=-1.0,
+        )
+        online_eval_judge_model = (values.get("ONLINE_EVAL_JUDGE_MODEL") or "").strip() or None
+        online_eval_timeout_seconds = _voice_float(
+            "ONLINE_EVAL_TIMEOUT_SECONDS",
+            45.0,
+            exclusive_minimum=0.0,
+        )
+        online_eval_max_concurrency = _voice_int(
+            "ONLINE_EVAL_MAX_CONCURRENCY",
+            2,
+            minimum=1,
+        )
+
         if not api_key:
             raise ValueError("必须通过环境变量 DASHSCOPE_API_KEY 提供百炼密钥")
         if base_url != DEFAULT_BAILIAN_BASE_URL:
@@ -604,6 +631,10 @@ class Settings:
             retrieval_trace_ttl_seconds=retrieval_trace_ttl_seconds,
             public_rate_limit_per_minute=public_rate_limit_per_minute,
             feedback_rate_limit_per_minute=feedback_rate_limit_per_minute,
+            online_eval_sample_rate=online_eval_sample_rate,
+            online_eval_judge_model=online_eval_judge_model,
+            online_eval_timeout_seconds=online_eval_timeout_seconds,
+            online_eval_max_concurrency=online_eval_max_concurrency,
             voice_enabled=voice_enabled,
             voice_asr_model=voice_asr_model,
             voice_tts_model=voice_tts_model,

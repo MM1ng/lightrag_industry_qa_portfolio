@@ -841,6 +841,7 @@ class AnswerFeedbackRecord(Base):
     feedback_comment: Mapped[str | None] = mapped_column(Text, nullable=True)
     citations: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     retrieved_chunks: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, index=True
     )
@@ -854,3 +855,43 @@ class AnswerFeedbackRecord(Base):
     refusal_appropriate: Mapped[str | None] = mapped_column(String(20), nullable=True)
     root_cause: Mapped[str | None] = mapped_column(String(64), nullable=True)
     review_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class OnlineEvaluationRecord(Base):
+    """Per-answer AI evaluation scores and rationales for online chat samples."""
+
+    __tablename__ = "online_evaluations"
+    __table_args__ = (
+        UniqueConstraint("feedback_record_id", name="uq_online_evaluations_feedback_record_id"),
+        UniqueConstraint("request_id", name="uq_online_evaluations_request_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_new_uuid)
+    feedback_record_id: Mapped[str] = mapped_column(
+        String(32),
+        ForeignKey("answer_feedback.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    request_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    knowledge_base_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    generation_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    trigger_mode: Mapped[str] = mapped_column(String(20), nullable=False)
+    judge_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    faithfulness_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    answer_relevance_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    citation_support_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    overall_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    verdict: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
+    rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    evaluated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )

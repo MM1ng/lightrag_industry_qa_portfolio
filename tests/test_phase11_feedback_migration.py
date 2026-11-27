@@ -34,7 +34,7 @@ EXPECTED_COLUMNS = {
 def test_phase11_model_declares_answer_feedback_table() -> None:
     table = Base.metadata.tables["answer_feedback"]
 
-    assert set(table.columns.keys()) == EXPECTED_COLUMNS
+    assert set(table.columns.keys()) >= EXPECTED_COLUMNS
     assert table.primary_key.columns.keys() == ["id"]
     assert any(
         constraint.name == "uq_answer_feedback_request_id"

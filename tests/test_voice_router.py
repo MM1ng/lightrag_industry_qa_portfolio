@@ -61,6 +61,39 @@ def wav_bytes() -> bytes:
     return b"RIFF" + b"\x00" * 40 + b"WAVEfmt "
 
 
+def test_transcribe_rejects_oversized_body_before_multipart_parsing() -> None:
+    settings = Settings(api_key='offline-test-key', voice_enabled=True, voice_max_audio_bytes=1024)
+    app = create_app(settings=settings, runtime_factory=lambda _: NoRuntime(), voice_provider=FakeProvider())
+    with TestClient(app) as client:
+        response = client.post('/v1/voice/transcribe', content=b'x' * 70000,
+                               headers={'content-type': 'multipart/form-data; boundary=missing'})
+    assert response.status_code == 413
+
+
+@pytest.mark.asyncio
+async def test_upload_limit_counts_stream_without_content_length() -> None:
+    from industrial_rag.api import VoiceUploadLimitMiddleware
+
+    settings = Settings(api_key='offline-test-key', voice_max_audio_bytes=1024)
+    called = False
+    async def downstream(scope, receive, send):
+        nonlocal called
+        called = True
+    incoming = iter([
+        {'type': 'http.request', 'body': b'x' * 40000, 'more_body': True},
+        {'type': 'http.request', 'body': b'x' * 30000, 'more_body': False},
+    ])
+    sent = []
+    async def receive():
+        return next(incoming)
+    async def send(message):
+        sent.append(message)
+    middleware = VoiceUploadLimitMiddleware(downstream, lambda: settings)
+    await middleware({'type': 'http', 'method': 'POST', 'path': '/v1/voice/transcribe', 'headers': []}, receive, send)
+    assert not called
+    assert sent[0]['status'] == 413
+
+
 def post_audio(client: TestClient, *, duration_ms: str = "1500"):
     return client.post(
         "/v1/voice/transcribe",

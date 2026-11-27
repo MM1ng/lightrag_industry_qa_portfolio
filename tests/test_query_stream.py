@@ -87,6 +87,28 @@ def test_event_stream_reports_unexpected_failure() -> None:
     }
 
 
+def test_closing_event_stream_cancels_the_query() -> None:
+    async def run() -> None:
+        started = asyncio.Event()
+        finished = asyncio.Event()
+
+        async def pending_query(on_delta) -> dict[str, Any]:
+            try:
+                on_delta("preview")
+                started.set()
+                await asyncio.Future()
+            finally:
+                finished.set()
+
+        stream = _query_event_stream(pending_query)
+        await anext(stream)
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await stream.aclose()
+        assert finished.is_set()
+
+    _run(run())
+
+
 class _StreamingModel:
     """Minimal stand-in for the OpenAI-compatible callable."""
 

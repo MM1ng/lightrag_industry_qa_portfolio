@@ -120,19 +120,33 @@ class EvaluationCenterService:
         positive_hit = sum(bool(r.get("citation_match")) for r in positive)
         negative_passed = sum(bool(r.get("negative_case_passed")) for r in negative)
         trace_complete = sum(bool(r.get("trace_complete")) for r in positive)
+        row_citation_gate = bool(positive) and positive_hit == len(positive)
+        row_trace_gate = bool(positive) and trace_complete == len(positive)
+        row_negative_gate = bool(negative) and negative_passed == len(negative)
+        if header and summary.get("outcome") == "BLOCKED":
+            citation_gate = None
+            trace_gate = None
+            negative_gate = None
+        elif header:
+            gates_summary = summary.get("gates", {}) if isinstance(summary.get("gates"), dict) else {}
+            citation_gate = self._gate_passed(gates_summary.get("citation_traceability"), fallback=row_citation_gate)
+            trace_gate = self._gate_passed(gates_summary.get("trace_complete_1_0"), fallback=row_trace_gate)
+            negative_gate = self._gate_passed(gates_summary.get("negative_unsupported_0"), fallback=row_negative_gate)
+        else:
+            citation_gate = row_citation_gate
+            trace_gate = row_trace_gate
+            negative_gate = row_negative_gate
         metrics = {
             "question_count": len(rows),
             "positive_match_count": positive_hit,
             "positive_question_count": len(positive),
             "negative_passed_count": negative_passed,
             "negative_question_count": len(negative),
-            "citation_gate": bool(positive) and positive_hit == len(positive),
-            "trace_gate": bool(positive) and trace_complete == len(positive),
-            "negative_unsupported_gate": bool(negative) and negative_passed == len(negative),
+            "citation_gate": citation_gate,
+            "trace_gate": trace_gate,
+            "negative_unsupported_gate": negative_gate,
             "latency_ms": round(sum(float(r.get("latency_ms") or 0) for r in rows) / len(rows)) if rows else 0,
         }
-        if header and summary.get("outcome") == "BLOCKED":
-            metrics.update({"citation_gate": None, "trace_gate": None, "negative_unsupported_gate": None})
         return {
             "status": status,
             "measurement_status": summary.get("run", {}).get("measurement_status", "MEASURED" if rows else "NOT_MEASURED"),
@@ -146,6 +160,12 @@ class EvaluationCenterService:
             "gates": {"citation": metrics["citation_gate"], "trace": metrics["trace_gate"], "negative_unsupported": metrics["negative_unsupported_gate"]},
             "questions": rows,
         }
+
+    @staticmethod
+    def _gate_passed(gate_entry: Any, *, fallback: bool) -> bool:
+        if isinstance(gate_entry, dict) and isinstance(gate_entry.get("passed"), bool):
+            return gate_entry["passed"]
+        return fallback
 
     @staticmethod
     def _question_labels() -> dict[str, dict[str, Any]]:
@@ -166,20 +186,37 @@ class EvaluationCenterService:
 
     def _compare(self, current: dict[str, Any] | None, previous: dict[str, Any] | None) -> dict[str, Any]:
         if not current or not previous:
-            return {"status": "not_comparable", "reason": "缺少两侧完整的正式 validation artifact。", "metrics": {}, "questions": []}
-        current_ids = [r.get("id") or r.get("question_id") for r in current["questions"]]
-        previous_ids = [r.get("id") or r.get("question_id") for r in previous["questions"]]
-        if (current_ids != previous_ids
-            or current.get("effective_questions_sha256") != previous.get("effective_questions_sha256")
-            or current.get("measurement_status") == "NOT_MEASURED"
-            or previous.get("measurement_status") == "NOT_MEASURED"):
-            return {"status": "not_comparable", "reason": "两侧 canonical question identity 不一致。", "metrics": {}, "questions": []}
+            return {"status": "not_comparable", "reason": "缺少两侧完整的正式评估产物，暂无法对比。", "metrics": {}, "questions": []}
+        reason = self._incomparable_reason(current, previous)
+        if reason is not None:
+            return {"status": "not_comparable", "reason": reason, "metrics": {}, "questions": []}
         metric_delta = {key: current["metrics"].get(key, 0) - previous["metrics"].get(key, 0) for key in current["metrics"] if isinstance(current["metrics"].get(key), (int, float)) and isinstance(previous["metrics"].get(key), (int, float))}
         rows = []
         for before, after in zip(previous["questions"], current["questions"], strict=True):
             changed = any(before.get(key) != after.get(key) for key in ("answer_status", "citation_match", "negative_case_passed", "trace_complete", "citation_trace"))
             rows.append({"id": after.get("id") or after.get("question_id"), "before": before, "after": after, "changed": changed})
         return {"status": "comparable", "reason": None, "metrics": metric_delta, "questions": rows}
+
+    @staticmethod
+    def _incomparable_reason(current: dict[str, Any], previous: dict[str, Any]) -> str | None:
+        """按未实测、题目身份与题集指纹顺序给出分场景中文不可比较原因。"""
+        if current.get("measurement_status") == "NOT_MEASURED" or previous.get("measurement_status") == "NOT_MEASURED":
+            return "当前或对比版本处于未实测状态（NOT_MEASURED / BLOCKED），无法进行跨版本对比。"
+        current_ids = [r.get("id") or r.get("question_id") for r in current["questions"]]
+        previous_ids = [r.get("id") or r.get("question_id") for r in previous["questions"]]
+        if current_ids != previous_ids:
+            if len(current_ids) != len(previous_ids):
+                return f"两侧评估题目数量不一致（当前 {len(current_ids)} 题，对比版本 {len(previous_ids)} 题，question identity 不匹配），无法直接对比。"
+            return "两侧评估题目编号或顺序不一致（question identity 不匹配），无法直接对比。"
+        current_sha = current.get("effective_questions_sha256")
+        previous_sha = previous.get("effective_questions_sha256")
+        if current_sha != previous_sha:
+            if current_sha and not previous_sha:
+                return "对比版本为旧格式评估产物（legacy-canonical-jsonl），缺少题集指纹，无法与新版评估产物（g1-validation-v1）直接对比；后续新建 Generation 并完成新版验证后即可自动对比。"
+            if previous_sha and not current_sha:
+                return "当前版本为旧格式评估产物（legacy-canonical-jsonl），缺少题集指纹，无法与新版评估产物（g1-validation-v1）直接对比。"
+            return "两侧题集指纹（effective_questions_sha256）不一致，说明题干或评估规则已发生变化，无法直接对比。"
+        return None
 
     @staticmethod
     def _generation_payload(generation: VectorIndexGeneration | None) -> dict[str, Any] | None:
