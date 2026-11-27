@@ -12,6 +12,7 @@ from typing import Any
 from industrial_rag.config import Settings
 from industrial_rag.repositories.document_repository import DocumentRepository
 from industrial_rag.repositories.update_job_repository import UpdateJobRepository
+from industrial_rag.storage_layout import resolve_generation_workspace
 
 
 def stable_hash(value: Any) -> str:
@@ -69,7 +70,9 @@ class GenerationContentFingerprintService:
 
         artifact_evidence = (
             generation_artifact_evidence(
-                Path(generation.workspace_path),
+                resolve_generation_workspace(
+                    generation.workspace_path, kb_id=kb_id, generation=generation.generation
+                ),
                 expected_generation_id=generation.generation,
                 expected_child_manifest_hash=generation.child_chunks_manifest_hash,
             )

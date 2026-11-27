@@ -73,6 +73,8 @@ class ValidationGateService:
                 status_code=409,
             )
         artifact = Path(run.result_artifact_path or "")
+        if run.result_artifact_path and not artifact.is_file():
+            artifact = self._settings.validation_artifact_dir / kb_id / generation.id / f"{run.id}.jsonl"
         if (
             not artifact.is_file()
             or hashlib.sha256(artifact.read_bytes()).hexdigest() != run.result_artifact_sha256

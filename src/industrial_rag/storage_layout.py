@@ -6,6 +6,7 @@ user-supplied names.  Added safety checks prevent traversal.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -144,6 +145,24 @@ def document_stored_path(kb_id: str, stored_file_name: str) -> Path:
     _validate_kb_id(kb_id)
     safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", stored_file_name)
     return kb_uploads_dir(kb_id) / safe_name
+
+
+def resolve_registered_pdf(
+    stored: str, *, kb_id: str, stored_file_name: str, file_hash: str
+) -> Path:
+    """Read an existing registered upload or its verified copy on this host."""
+    recorded = Path(stored)
+    if recorded.is_file():
+        return recorded
+    mounted = document_stored_path(kb_id, stored_file_name).resolve()
+    if mounted.parent != data_root().resolve() / kb_id / "uploads":
+        raise RuntimeError(f"Source PDF not found: {recorded}")
+    if not mounted.is_file():
+        raise RuntimeError(f"Source PDF not found: {recorded}")
+    with mounted.open("rb") as file:
+        if hashlib.file_digest(file, "sha256").hexdigest() != file_hash:
+            raise RuntimeError("Mounted source PDF does not match the registered document")
+    return mounted
 
 
 # ---------------------------------------------------------------------------

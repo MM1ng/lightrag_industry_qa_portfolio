@@ -186,6 +186,41 @@ async def test_candidate_query_does_not_change_active_pointer(multi_instance_sta
 
 
 @pytest.mark.asyncio
+async def test_relocated_generation_uses_the_same_workspace_for_registry_and_runtime(
+    multi_instance_state, monkeypatch
+) -> None:
+    from industrial_rag.services.query_application_service import QueryApplicationService
+    from industrial_rag.storage_layout import kb_qdrant_generation_workspace
+
+    factory, kb_id, _old_id, candidate_id, tmp_path = multi_instance_state
+    monkeypatch.setenv("KB_DATA_ROOT", str(tmp_path / "mounted"))
+    generation_name = "g12345678"
+    mounted_workspace = kb_qdrant_generation_workspace(kb_id, generation_name)
+    manifest = freeze_generation_child_chunks(
+        mounted_workspace, generation_id=generation_name, document_children=[]
+    )
+    # A stale host path can exist as a placeholder after a previous boot.
+    stale_workspace = tmp_path / "unmounted-host" / "workspace"
+    stale_workspace.mkdir(parents=True)
+    manager = KnowledgeBaseRuntimeManager(service_factory=_GenerationRuntime)
+    try:
+        async with factory() as session:
+            generation = await session.get(VectorIndexGeneration, candidate_id)
+            generation.generation = generation_name
+            generation.workspace_path = str(stale_workspace)
+            generation.child_chunks_manifest_hash = manifest.child_manifest_hash
+            await session.commit()
+            await QueryApplicationService(
+                session, base_settings=_base_settings(tmp_path), runtime_manager=manager
+            ).query_generation(kb_id, candidate_id, "candidate")
+        runtime = next(iter(manager._runtimes.values()))
+        assert runtime.settings.working_dir == mounted_workspace.resolve()
+        assert runtime.chunk_registry is not None
+    finally:
+        await manager.close_all()
+
+
+@pytest.mark.asyncio
 async def test_generation_query_rejects_a_missing_frozen_snapshot_before_runtime(
     multi_instance_state,
 ) -> None:
@@ -545,7 +580,7 @@ async def test_admin_candidate_query_route_returns_actual_generation_without_swi
 
     assert response.status_code == 200
     assert response.json()["generation_id"] == candidate_id
-    assert response.json()["answer"] == "机械密封多久维护一次？:g-candidate"
+    assert response.json()["answer"] == "机械密封多久维护一次？:g-candidate[1]"
     assert response.json()["citations"][0]["document_id"] == "1" * 32
     assert response.json()["citations"][0]["generation_id"] == candidate_id
     async with factory() as session:

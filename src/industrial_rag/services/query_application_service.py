@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -171,16 +170,16 @@ class QueryApplicationService:
                 "Generation 当前不可查询。",
                 status_code=409,
             )
+        # Use the same mounted workspace for both the verified snapshot and the
+        # LightRAG runtime. The persisted path may belong to another host.
+        workspace = resolve_generation_workspace(
+            generation.workspace_path,
+            kb_id=kb.id,
+            generation=generation.generation,
+        )
         try:
             chunk_registry = self._artifact_resolver.resolve_registry(
-                # The recorded workspace path is absolute and host-specific; it
-                # dangles after moving the data or inside a container. Fall back
-                # to the KB_DATA_ROOT-derived layout when it is missing.
-                resolve_generation_workspace(
-                    generation.workspace_path,
-                    kb_id=kb.id,
-                    generation=generation.generation,
-                ),
+                workspace,
                 expected_generation_id=generation.generation,
                 expected_child_manifest_hash=generation.child_chunks_manifest_hash,
             )
@@ -236,7 +235,7 @@ class QueryApplicationService:
             kb,
             backend=VectorBackend(generation.backend),
             generation=generation.generation,
-            working_dir=Path(generation.workspace_path),
+            working_dir=workspace,
         )
         if disable_llm_cache:
             settings = replace(settings, enable_llm_cache=False)

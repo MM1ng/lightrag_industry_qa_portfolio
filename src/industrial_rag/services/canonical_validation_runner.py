@@ -14,6 +14,7 @@ from industrial_rag.config import Settings
 from industrial_rag.lightrag_service import INSUFFICIENT_EVIDENCE_MESSAGE
 from industrial_rag.services.generation_artifacts import GenerationArtifactResolver
 from industrial_rag.services.golden_set_policy import GoldenSetPolicy
+from industrial_rag.storage_layout import resolve_generation_workspace
 
 
 class CanonicalValidationRunner:
@@ -31,7 +32,9 @@ class CanonicalValidationRunner:
             for field in ("workspace_path", "generation", "child_chunks_manifest_hash")
         ):
             registry = GenerationArtifactResolver().resolve_registry(
-                Path(generation.workspace_path),
+                resolve_generation_workspace(
+                    generation.workspace_path, kb_id=kb_id, generation=generation.generation
+                ),
                 expected_generation_id=generation.generation,
                 expected_child_manifest_hash=generation.child_chunks_manifest_hash,
             )

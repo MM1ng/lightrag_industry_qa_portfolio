@@ -27,6 +27,7 @@ from industrial_rag.services.generation_artifacts import (
 )
 from industrial_rag.services.generation_content_fingerprint import stable_hash
 from industrial_rag.services.golden_set_policy import GoldenSetPolicy, load_canonical_policy
+from industrial_rag.storage_layout import resolve_generation_workspace
 
 CONTRACT_VERSION = "g1-acceptance-v1"
 SUITES_ROOT = PROJECT_ROOT / "evaluation" / "bootstrap_suites"
@@ -263,7 +264,9 @@ async def resolve_validation_policy(
     approval, problems = None, []
     try:
         artifact = generation_artifact_evidence(
-            Path(generation.workspace_path),
+            resolve_generation_workspace(
+                generation.workspace_path, kb_id=kb_id, generation=generation.generation
+            ),
             expected_generation_id=generation.generation,
             expected_child_manifest_hash=generation.child_chunks_manifest_hash,
         )

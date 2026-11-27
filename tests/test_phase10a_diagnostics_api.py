@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from industrial_rag.answer_grounding import AnswerPoint
 from industrial_rag.api import QueryResponse, create_app
 from industrial_rag.citation_formatter import Citation
 from industrial_rag.config import Settings
@@ -108,6 +109,7 @@ class DiagnosticRuntime:
             retrieval_chunk_ids=("chunk-7",),
             retrieval_meta=(("manual.pdf", 7, "chunk-7"),),  # type: ignore[arg-type]
             retrieval_trace=_trace(question),
+            answer_points=(AnswerPoint("P1", "应检查轴承润滑。", ("E1",), "supported"),),
         )
 
 
@@ -233,7 +235,7 @@ async def test_diagnostic_route_auth_matrix_and_no_second_retrieval(
         headers=_auth(SERVICE_KEY),
     )
     assert query_response.status_code == 200
-    assert set(query_response.json()) == set(QueryResponse.model_fields) - {"shadow_audit"}
+    assert set(query_response.json()) == set(QueryResponse.model_fields) - {"shadow_audit", "partial_reason"}
     assert "initial_results" not in query_response.text
     request_id = query_response.json()["request_id"]
     url = f"/v1/admin/diagnostics/requests/{request_id}/retrieval-trace"
@@ -332,7 +334,7 @@ async def test_trace_write_failure_preserves_ordinary_response_and_is_sanitized(
     )
 
     assert response.status_code == 200
-    assert response.json()["answer"] == "应检查轴承润滑。"
+    assert response.json()["answer"] == "应检查轴承润滑。[1]"
     after = operational_metrics.snapshot()["counters"].get(
         "retrieval_trace_write_failure_total", 0
     )

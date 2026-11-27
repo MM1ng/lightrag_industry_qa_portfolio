@@ -1,0 +1,81 @@
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.13.6
+    restart: unless-stopped
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: [CMD-SHELL, "bash -c ':> /dev/tcp/127.0.0.1/6333'"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  backend:
+    image: ira-container-backend:${IRA_IMAGE_TAG:?set IRA_IMAGE_TAG}
+    build:
+      context: ../..
+      dockerfile: deploy/docker/backend.Dockerfile
+      args:
+        SOURCE_REVISION: ${IRA_SOURCE_REVISION:?set IRA_SOURCE_REVISION}
+    restart: unless-stopped
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:8000/readyz]
+      interval: 10s
+      timeout: 4s
+      start_period: 120s
+      retries: 6
+    env_file:
+      - ${IRA_ENV_FILE:?set IRA_ENV_FILE}
+    environment:
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_KB_ID: ${IRA_DEFAULT_KB_ID:?set IRA_DEFAULT_KB_ID}
+      KB_DATA_ROOT: /data/kb
+      DATABASE_URL: sqlite+aiosqlite:////app/data/db/industrial_rag.db
+      VALIDATION_BASE_URL: http://127.0.0.1:8000
+      VALIDATION_ARTIFACT_DIR: /app/artifacts/validation-runs
+      IRA_TRUST_PROXY_HEADERS: "false"
+    volumes:
+      - db:/app/data/db
+      - knowledge_data:/data/kb
+      - artifacts:/app/artifacts
+      - lightrag:/app/lightrag_storage
+  frontend:
+    image: ira-container-frontend:${IRA_IMAGE_TAG:?set IRA_IMAGE_TAG}
+    build:
+      context: ../..
+      dockerfile: deploy/docker/frontend.Dockerfile
+      args:
+        SOURCE_REVISION: ${IRA_SOURCE_REVISION:?set IRA_SOURCE_REVISION}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${IRA_WEB_PORT:-5180}:8080"
+  acceptance:
+    profiles: [acceptance]
+    image: ira-container-backend:${IRA_IMAGE_TAG:?set IRA_IMAGE_TAG}
+    depends_on:
+      backend:
+        condition: service_healthy
+    env_file:
+      - ${IRA_ENV_FILE:?set IRA_ENV_FILE}
+    environment:
+      QDRANT_URL: http://qdrant:6333
+      KB_DATA_ROOT: /data/kb
+      BACKEND_BASE_URL: http://backend:8000
+      DATABASE_URL: sqlite+aiosqlite:////app/data/db/industrial_rag.db
+      ACCEPTANCE_KB_ID: ${IRA_DEFAULT_KB_ID:?set IRA_DEFAULT_KB_ID}
+    volumes:
+      - knowledge_data:/data/kb:ro
+      - db:/app/data/db:ro
+    entrypoint: [python, /app/tools/docker_acceptance.py]
+
+volumes:
+  qdrant_data: { external: true, name: "${IRA_VOLUME_PREFIX:?set IRA_VOLUME_PREFIX}-qdrant" }
+  db: { external: true, name: "${IRA_VOLUME_PREFIX:?set IRA_VOLUME_PREFIX}-db" }
+  knowledge_data: { external: true, name: "${IRA_VOLUME_PREFIX:?set IRA_VOLUME_PREFIX}-kb" }
+  artifacts: { external: true, name: "${IRA_VOLUME_PREFIX:?set IRA_VOLUME_PREFIX}-artifacts" }
+  lightrag: { external: true, name: "${IRA_VOLUME_PREFIX:?set IRA_VOLUME_PREFIX}-lightrag" }

@@ -7,7 +7,6 @@ import logging
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 from qdrant_client import AsyncQdrantClient
@@ -20,6 +19,7 @@ from industrial_rag.repositories.validation_run_repository import ValidationRunR
 from industrial_rag.repositories.vector_index_generation_repository import (
     VectorIndexGenerationRepository,
 )
+from industrial_rag.storage_layout import resolve_generation_workspace
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +65,9 @@ class GenerationValidationService:
         manifest = None
         try:
             manifest = load_generation_manifest(
-                Path(generation.workspace_path),
+                resolve_generation_workspace(
+                    generation.workspace_path, kb_id=kb_id, generation=generation.generation
+                ),
                 expected_generation_id=generation.generation,
                 expected_child_manifest_hash=generation.child_chunks_manifest_hash,
             )
@@ -315,7 +317,9 @@ class GenerationValidationService:
         job = await self._job_repo.find_by_candidate(generation.id)
         expected_ids: set[str] = set()
         expected_entries: list[dict[str, Any]] = []
-        workspace = Path(generation.workspace_path)
+        workspace = resolve_generation_workspace(
+            generation.workspace_path, kb_id=kb_id, generation=generation.generation
+        )
         # The frozen generation manifest is authoritative for candidate
         # membership.  A reparse candidate may be built from a document row
         # that was marked inactive by an earlier failed generation; using the

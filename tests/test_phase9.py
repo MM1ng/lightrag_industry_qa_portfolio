@@ -946,8 +946,9 @@ def test_15_generation_mixing_is_detected(ctx: Phase9Ctx):
     _run(_test())
 
 
+@pytest.mark.parametrize("relocated", [False, True])
 def test_actual_build_activate_rollback_runtime_uses_g1_snapshot_after_current_mutates(
-    ctx: Phase9Ctx,
+    ctx: Phase9Ctx, relocated: bool,
 ) -> None:
     """Rollback query construction must remain viable after all mutable parsed artifacts disappear."""
     class Runtime:
@@ -977,6 +978,13 @@ def test_actual_build_activate_rollback_runtime_uses_g1_snapshot_after_current_m
         kb_id = await ctx.create_kb()
         g1 = await ctx.add(kb_id, "G1-SNAPSHOT retained value", "manual.pdf")
         await ctx.promote(kb_id, g1["candidate_generation_id"])
+        if relocated:
+            from industrial_rag.db.models import VectorIndexGeneration
+
+            async with ctx.factory() as session:
+                archived = await session.get(VectorIndexGeneration, g1["candidate_generation_id"])
+                archived.workspace_path = str(Path("unmounted") / archived.generation)
+                await session.commit()
         g2 = await ctx.replace(kb_id, g1["document_id"], "G2-CURRENT replacement value", "manual.pdf")
         await ctx.promote(kb_id, g2["candidate_generation_id"])
         await ctx.rollback(kb_id, g1["candidate_generation_id"])

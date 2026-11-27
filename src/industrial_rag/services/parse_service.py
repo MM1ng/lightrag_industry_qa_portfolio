@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from industrial_rag.document_parser import DocumentChunk, parse_pdf
 from industrial_rag.repositories.document_repository import DocumentRepository
 from industrial_rag.repositories.task_repository import TaskRepository
+from industrial_rag.storage_layout import resolve_registered_pdf
 from industrial_rag.structured_chunker import (
     ChunkerConfig,
     build_parent_child_chunks,
@@ -182,9 +183,10 @@ class ParseService:
         if doc is None:
             raise RuntimeError(f"Document {doc_id} not found")
 
-        pdf_path = Path(doc.file_path)
-        if not pdf_path.is_file():
-            raise RuntimeError(f"Source PDF not found: {pdf_path}")
+        pdf_path = resolve_registered_pdf(
+            doc.file_path, kb_id=kb_id,
+            stored_file_name=doc.stored_file_name, file_hash=doc.file_hash,
+        )
 
         # Determine parser
         parser_name = getattr(doc, "parser_name", None) or "PyMuPDF"

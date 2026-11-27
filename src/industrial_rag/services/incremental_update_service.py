@@ -69,6 +69,8 @@ from industrial_rag.storage_layout import (
     kb_parsed_attempt_staging_dir,
     kb_parsed_documents_dir,
     kb_qdrant_generation_workspace,
+    resolve_generation_workspace,
+    resolve_registered_pdf,
 )
 from industrial_rag.vector_collections import CollectionNameResolver, VectorBackend
 
@@ -1461,7 +1463,9 @@ class IncrementalUpdateService:
         unchanged chunks are never re-embedded.  Provenance fields are
         injected into every copied point payload.
         """
-        active_workspace = Path(active.workspace_path)
+        active_workspace = resolve_generation_workspace(
+            active.workspace_path, kb_id=kb_id, generation=active.generation
+        )
         if active_workspace.is_dir() and active_workspace.exists():
             if candidate_workspace.exists():
                 shutil.rmtree(candidate_workspace, ignore_errors=True)
@@ -1559,15 +1563,18 @@ class IncrementalUpdateService:
         previous_children: dict[str, list[Any]] = {}
         previous_parents: dict[str, list[dict[str, object]]] = {}
         if active is not None:
+            active_workspace = resolve_generation_workspace(
+                active.workspace_path, kb_id=kb_id, generation=active.generation
+            )
             active_children = load_generation_child_chunks(
-                Path(active.workspace_path),
+                active_workspace,
                 expected_generation_id=active.generation,
                 expected_child_manifest_hash=active.child_chunks_manifest_hash,
             )
             for child in active_children:
                 previous_children.setdefault(child.document_id, []).append(child)
             for parent in load_generation_parent_records(
-                Path(active.workspace_path),
+                active_workspace,
                 expected_generation_id=active.generation,
                 expected_child_manifest_hash=active.child_chunks_manifest_hash,
             ):
@@ -1644,9 +1651,10 @@ class IncrementalUpdateService:
             pymupdf_chunks_to_blocks,
         )
 
-        pdf_path = Path(doc.file_path)
-        if not pdf_path.is_file():
-            raise RuntimeError(f"Source PDF not found: {pdf_path}")
+        pdf_path = resolve_registered_pdf(
+            doc.file_path, kb_id=kb.id,
+            stored_file_name=doc.stored_file_name, file_hash=doc.file_hash,
+        )
         source_chunks = parse_pdf(pdf_path)
         if not source_chunks:
             raise RuntimeError("PDF 解析未产生任何块")
@@ -2253,7 +2261,9 @@ class IncrementalUpdateService:
     ) -> None:
         """Keep UI readiness metadata aligned with the promoted generation."""
         children = load_generation_child_chunks(
-            Path(generation.workspace_path),
+            resolve_generation_workspace(
+                generation.workspace_path, kb_id=kb_id, generation=generation.generation
+            ),
             expected_generation_id=generation.generation,
             expected_child_manifest_hash=generation.child_chunks_manifest_hash,
         )
@@ -2329,7 +2339,11 @@ class IncrementalUpdateService:
 
         try:
             load_generation_manifest(
-                Path(generation.workspace_path),
+                resolve_generation_workspace(
+                    generation.workspace_path,
+                    kb_id=generation.knowledge_base_id,
+                    generation=generation.generation,
+                ),
                 expected_generation_id=generation.generation,
                 expected_child_manifest_hash=generation.child_chunks_manifest_hash,
             )

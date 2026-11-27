@@ -60,7 +60,8 @@ def test_doc_registration_uses_frozen_manifest_membership_for_reparse_candidate(
     class Session:
         pass
 
-    status_dir = tmp_path / "qdrant-g1"
+    generation_name = "gfixturetest"
+    status_dir = tmp_path / f"qdrant-{generation_name}"
     status_dir.mkdir()
     (status_dir / "kv_store_doc_status.json").write_text(
         json.dumps({"kb-doc": {"status": "processed"}}), encoding="utf-8"
@@ -84,14 +85,14 @@ def test_doc_registration_uses_frozen_manifest_membership_for_reparse_candidate(
     service._doc_repo = Documents()
     generation = SimpleNamespace(
         id="gen-1",
-        generation="g1",
+        generation=generation_name,
         workspace_path=str(tmp_path),
         child_chunks_manifest_hash="manifest-hash",
     )
 
     import asyncio
 
-    gate = asyncio.run(service._doc_registration("kb-1", generation))
+    gate = asyncio.run(service._doc_registration("a" * 32, generation))
     assert gate["passed"] is True
     assert gate["detail"]["expected_document_ids"] == ["kb-doc"]
 
