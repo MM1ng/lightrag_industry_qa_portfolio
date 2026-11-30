@@ -18,6 +18,8 @@ Payload contract (written by :mod:`industrial_rag.physical_qdrant_storage`):
 from __future__ import annotations
 
 import hashlib
+import os
+import secrets
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -157,6 +159,16 @@ async def _scroll_payloads(client: AsyncQdrantClient, collection: str) -> list[d
             return payloads
 
 
+def _win_long_path(path: Path) -> str:
+    """Apply Windows extended-length prefix when path approaches the 260-char MAX_PATH ceiling."""
+    raw = str(path.resolve(strict=False))
+    if os.name == "nt" and len(raw) >= 240 and not raw.startswith("\\\\?\\"):
+        if raw.startswith("\\\\"):
+            return "\\\\?\\UNC\\" + raw[2:]
+        return "\\\\?\\" + raw
+    return raw
+
+
 def materialize_graphml(graph: nx.Graph, storage_root: Path | str) -> Path:
     """Write the projection as LightRAG's ``graphml`` so queries can traverse it.
 
@@ -166,10 +178,20 @@ def materialize_graphml(graph: nx.Graph, storage_root: Path | str) -> Path:
     keeps both the query engine and the visualiser on the same data.
     """
     target = Path(storage_root) / GRAPHML_FILENAME
-    target.parent.mkdir(parents=True, exist_ok=True)
-    staging = target.with_name(f"{GRAPHML_FILENAME}.tmp")
-    nx.write_graphml(graph, staging)
-    staging.replace(target)
+    os.makedirs(_win_long_path(target.parent), exist_ok=True)
+    staging = target.with_name(f".{secrets.token_hex(4)}.tmp")
+    staging_fs = _win_long_path(staging)
+    target_fs = _win_long_path(target)
+    try:
+        with open(staging_fs, "wb") as handle:
+            nx.write_graphml(graph, handle)
+        os.replace(staging_fs, target_fs)
+    finally:
+        if os.path.exists(staging_fs):
+            try:
+                os.unlink(staging_fs)
+            except OSError:
+                pass
     return target
 
 

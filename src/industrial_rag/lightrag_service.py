@@ -448,12 +448,21 @@ def _fused_evidence_payload(
         if record is None:
             continue
         document_name = str(record.get("document_name") or "")
-        page_number = int(record.get("page_start") or 1)
+        raw_page = record.get("page_start")
+        page_number = (
+            int(raw_page)
+            if raw_page is not None and not isinstance(raw_page, bool) and int(raw_page) >= 1
+            else None
+        )
         contributions = {item.source: item for item in candidate.contributions}
         dense = contributions.get("lightrag")
         sparse = contributions.get("sparse")
         rerank = (rerank_scores or {}).get(candidate.child_chunk_id)
-        citation = Citation(document_name, page_number, candidate.child_chunk_id)
+        file_path = (
+            encode_source_ref(Citation(document_name, page_number, candidate.child_chunk_id))
+            if page_number is not None and document_name
+            else None
+        )
         rows.append(
             {
                 "child_chunk_id": candidate.child_chunk_id,
@@ -463,7 +472,7 @@ def _fused_evidence_payload(
                 "page_start": page_number,
                 "section_path": tuple(str(item) for item in record.get("section_path", ()) or ()),
                 "content": str(record.get("content") or ""),
-                "file_path": encode_source_ref(citation),
+                "file_path": file_path,
                 "score": candidate.rrf_score,
                 "retrieval_source": "rrf",
                 "rrf_rank": candidate.rrf_rank,

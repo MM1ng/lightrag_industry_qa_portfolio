@@ -365,6 +365,35 @@ async def _create_update_job_from_document_task(
     active_generation = await VectorIndexGenerationRepository(
         ctx.task_repo._session
     ).get_active(knowledge_base.id)
+
+    from industrial_rag.config import Settings
+    from industrial_rag.services.generation_config import (
+        build_candidate_config_snapshot,
+        declared_strategy_hash,
+        validate_config_snapshot,
+    )
+
+    cfg_snapshot: dict[str, object] | None = None
+    cfg_hash: str | None = None
+    raw_frozen_snap = payload.get("strategy_config_snapshot")
+    if raw_frozen_snap is not None:
+        cfg_snapshot = validate_config_snapshot(raw_frozen_snap)
+        cfg_hash = declared_strategy_hash(cfg_snapshot)
+        recorded_hash = payload.get("declared_strategy_hash")
+        if recorded_hash is not None and recorded_hash != cfg_hash:
+            return TaskExecutionResult(
+                success=False,
+                error_code="invalid_strategy_snapshot",
+                error_message="Task declared_strategy_hash disagrees with strategy_config_snapshot",
+            )
+    elif payload.get("candidate_config") is not None:
+        cfg_snapshot = build_candidate_config_snapshot(
+            Settings.from_env(),
+            knowledge_base,
+            candidate_override=payload["candidate_config"],
+        )
+        cfg_hash = declared_strategy_hash(cfg_snapshot)
+
     if operation is UpdateOperation.reparse:
         assert document is not None
         input_snapshot = build_input_snapshot(
@@ -374,6 +403,7 @@ async def _create_update_job_from_document_task(
             configuration=snapshot_configuration(knowledge_base),
             source=snapshot_document(document),
             target=snapshot_document(document),
+            strategy_config_snapshot=cfg_snapshot,
         )
     elif operation is UpdateOperation.reindex:
         input_snapshot = build_input_snapshot(
@@ -385,6 +415,7 @@ async def _create_update_job_from_document_task(
                 snapshot_document(active_document)
                 for active_document in await ctx.doc_repo.list_active_for_kb(knowledge_base.id)
             ],
+            strategy_config_snapshot=cfg_snapshot,
         )
     else:
         input_snapshot = None
@@ -394,6 +425,8 @@ async def _create_update_job_from_document_task(
         operation=operation,
         document_id=document_id,
         created_by=f"lifecycle_task:{ctx.task.id}",
+        strategy_config_snapshot=cfg_snapshot,
+        declared_strategy_hash=cfg_hash,
         checkpoint={"input_snapshot": input_snapshot} if input_snapshot is not None else None,
     )
     payload["update_job_id"] = job.id

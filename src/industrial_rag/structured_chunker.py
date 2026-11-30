@@ -34,6 +34,7 @@ class ChunkerConfig:
     child_max_tokens: int = 700
     child_overlap_tokens: int = 80
     merge_small_children: bool = True
+    table_aware_chunking: bool = True
     strategy: str = "pymupdf-v1"
     version: str = "0.1.0"
 
@@ -229,14 +230,92 @@ def _detect_content_type(blocks: Sequence[ParsedBlock]) -> ContentType:
 
 
 def _sentences(text: str) -> list[str]:
-    """Split text into sentence-ish segments at natural boundaries."""
+    """Split text into sentence-ish segments at natural boundaries without breaking decimals."""
     import re
 
     pattern = re.compile(
-        r"(?<=[。！？.!?\n])\s*"
+        r"(?:(?<=[。！？!?\n])|(?<=\.)(?=\s|$))\s*"
     )
     parts = pattern.split(text)
     return [p.strip() for p in parts if p.strip()]
+
+
+def _extract_table_header_and_rows(table_text: str) -> tuple[list[str], list[str]]:
+    """Split formatted table text into repeating header lines and data rows."""
+    lines = [line.rstrip() for line in table_text.splitlines() if line.strip()]
+    if not lines:
+        return [], []
+    if any(line.startswith(("表格标题：", "列：")) for line in lines[:3]):
+        header_lines: list[str] = []
+        idx = 0
+        while idx < len(lines) and (
+            lines[idx].startswith("表格标题：")
+            or lines[idx].startswith("列：")
+        ):
+            header_lines.append(lines[idx])
+            idx += 1
+        return header_lines, lines[idx:]
+    pipe_indices = [i for i, line in enumerate(lines) if "|" in line]
+    if pipe_indices:
+        first_pipe = pipe_indices[0]
+        sep_idx = next(
+            (
+                i
+                for i in range(first_pipe, min(len(lines), first_pipe + 4))
+                if "|" in lines[i] and "---" in lines[i]
+            ),
+            None,
+        )
+        header_end = (sep_idx + 1) if sep_idx is not None else (first_pipe + 1)
+        if sep_idx is not None and header_end < len(lines):
+            next_line = lines[header_end]
+            if "|" in next_line and any(
+                unit_hint in next_line.casefold()
+                for unit_hint in ("(mm)", "(in)", "(inch)", "(°c)", "(°f)", "(kpa)", "(bar)", "(m³/h)", "(rpm)")
+            ):
+                header_end += 1
+        return lines[:header_end], lines[header_end:]
+    return [], lines
+
+
+def _split_table_text_by_rows(
+    table_text: str,
+    *,
+    target_tokens: int,
+    max_tokens: int,
+) -> list[str]:
+    """Split a long table strictly at line boundaries, repeating headers on every continuation."""
+    if count_tokens(table_text) <= max_tokens:
+        return [table_text]
+    header_lines, data_rows = _extract_table_header_and_rows(table_text)
+    if not data_rows:
+        return [table_text]
+    header_prefix = "\n".join(header_lines)
+    header_tokens = count_tokens(header_prefix) if header_prefix else 0
+    row_budget = max(64, target_tokens - header_tokens)
+    hard_limit = max(row_budget, max_tokens)
+
+    chunks: list[str] = []
+    current_rows: list[str] = []
+    for row in data_rows:
+        candidate_lines = ([*header_lines, *current_rows, row] if header_lines else [*current_rows, row])
+        candidate_text = "\n".join(candidate_lines)
+        if current_rows and count_tokens(candidate_text) > min(target_tokens, hard_limit):
+            chunks.append("\n".join([*header_lines, *current_rows] if header_lines else current_rows))
+            current_rows = [row]
+            continue
+        if not current_rows and count_tokens(candidate_text) > hard_limit:
+            row_tokens = _get_tokenizer().encode(row)
+            win = max(64, hard_limit - header_tokens - 16)
+            for start in range(0, len(row_tokens), win):
+                part = _get_tokenizer().decode(row_tokens[start : min(start + win, len(row_tokens))])
+                part_lines = [*header_lines, part] if header_lines else [part]
+                chunks.append("\n".join(part_lines))
+            continue
+        current_rows.append(row)
+    if current_rows:
+        chunks.append("\n".join([*header_lines, *current_rows] if header_lines else current_rows))
+    return chunks or [table_text]
 
 
 def _split_long_text(
@@ -323,19 +402,50 @@ def _split_blocks_by_physical_page(
 # ---------------------------------------------------------------------------
 
 
+def _resolve_document_parser(
+    blocks: Sequence[ParsedBlock],
+    *,
+    parser: str | None,
+    parser_version: str | None,
+) -> tuple[str, str | None]:
+    if parser is not None:
+        return parser, parser_version
+    observed: list[tuple[str, str | None]] = [
+        (b.parser, b.parser_version)
+        for b in blocks
+        if b.parser and b.parser != "unknown"
+    ]
+    if not observed:
+        return "PyMuPDF", parser_version or "1.28.0"
+    unique_parsers = {item[0] for item in observed}
+    if len(unique_parsers) > 1:
+        raise ValueError(
+            f"mixed parsers in single document chunking: {sorted(unique_parsers)}"
+        )
+    chosen_parser = observed[0][0]
+    chosen_version = parser_version
+    if chosen_version is None:
+        chosen_version = next((ver for _, ver in observed if ver), None)
+        if chosen_parser == "PyMuPDF" and chosen_version is None:
+            chosen_version = "1.28.0"
+    return chosen_parser, chosen_version
+
+
 def build_parent_child_chunks(
     blocks: Sequence[ParsedBlock],
     source_file: str,
     *,
     config: ChunkerConfig | None = None,
+    parser: str | None = None,
+    parser_version: str | None = None,
 ) -> tuple[list[ParentChunk], list[ChildChunk]]:
     """Group ParsedBlocks into Parent-Chunk / Child-Chunk trees.
 
     Strategy:
     1. Group contiguous blocks under the same parent (topic/heading).
-    2. Split each group's text into child-sized pieces.
-    3. Assign ``ParentChunk`` wrapping the full parent text.
-    4. Each piece becomes a ``ChildChunk``.
+    2. Keep BlockType.table isolated from prose/warnings when table_aware_chunking is enabled.
+    3. Split each group's text into child-sized pieces per physical page.
+    4. Assign ``ParentChunk`` and ``ChildChunk`` while preserving parser provenance.
     """
     cfg = config or ChunkerConfig()
     doc_id = make_document_id(source_file)
@@ -351,8 +461,13 @@ def build_parent_child_chunks(
             _score_block_order(b.block_type),
         ),
     )
+    resolved_parser, resolved_parser_version = _resolve_document_parser(
+        sorted_blocks,
+        parser=parser,
+        parser_version=parser_version,
+    )
 
-    # 2. Group into parent-level segments (split at H1/H2 boundaries)
+    # 2. Group into parent-level segments (split at H1/H2 boundaries, isolating tables)
     heading_stack: list[tuple[int, str]] = []
     groups: list[list[ParsedBlock]] = []
     current_group: list[ParsedBlock] = []
@@ -360,6 +475,13 @@ def build_parent_child_chunks(
     for block in sorted_blocks:
         if block.block_type == BlockType.page_header or block.block_type == BlockType.page_footer:
             continue  # skip boilerplate
+
+        if cfg.table_aware_chunking and block.block_type == BlockType.table:
+            if current_group:
+                groups.append(current_group)
+                current_group = []
+            groups.append([block])
+            continue
 
         if block.block_type == BlockType.heading:
             # Determine heading level from text heuristics
@@ -383,9 +505,14 @@ def build_parent_child_chunks(
     for group_idx, group in enumerate(groups):
         if not group:
             continue
-        content_type = _detect_content_type(group)
-        # Build section path from headings seen so far
-        # (simplified: use block-level section_path if available)
+        is_isolated_table = (
+            cfg.table_aware_chunking
+            and len(group) == 1
+            and group[0].block_type == BlockType.table
+        )
+        content_type = (
+            ContentType.parameter_table if is_isolated_table else _detect_content_type(group)
+        )
         section_path = group[0].section_path or ()
         section_title = group[0].section_title
 
@@ -414,6 +541,26 @@ def build_parent_child_chunks(
         )
         parent_hash = _content_hash(full_text)
 
+        table_id: str | None = None
+        table_columns: list[str] = []
+        parent_metadata: dict[str, object] = {"group_index": group_idx}
+        if is_isolated_table:
+            table_block = group[0]
+            table_id = str(
+                table_block.metadata.get("table_id")
+                or f"tbl-{_content_hash(f'{doc_id}|{page_start or 0}|{table_block.block_id}')}"
+            )
+            raw_cols = (
+                list(table_block.table_headers)
+                if table_block.table_headers
+                else list(table_block.metadata.get("table_columns") or ())
+            )
+            table_columns = [str(col) for col in raw_cols if str(col).strip()]
+            parent_metadata["block_type"] = "table"
+            parent_metadata["table_id"] = table_id
+            if table_columns:
+                parent_metadata["table_columns"] = table_columns
+
         parent = ParentChunk(
             parent_chunk_id=parent_id,
             document_id=doc_id,
@@ -427,20 +574,29 @@ def build_parent_child_chunks(
             content=full_text,
             token_count=parent_tokens,
             source_hash=parent_hash,
-            parser="PyMuPDF",
-            parser_version="1.28.0",
+            parser=resolved_parser,
+            parser_version=resolved_parser_version,
             child_chunk_ids=(),
-            metadata={"group_index": group_idx},
+            metadata=parent_metadata,
         )
 
         # Split into child-sized pieces per physical page while keeping the cross-page parent context
-        child_pieces = _split_blocks_by_physical_page(
-            group_blocks,
-            target_tokens=cfg.child_target_tokens,
-            max_tokens=cfg.child_max_tokens,
-            overlap_tokens=cfg.child_overlap_tokens,
-        )
+        if is_isolated_table:
+            table_pieces = _split_table_text_by_rows(
+                full_text,
+                target_tokens=cfg.child_target_tokens,
+                max_tokens=cfg.child_max_tokens,
+            )
+            child_pieces = [(piece, page_start, page_end) for piece in table_pieces]
+        else:
+            child_pieces = _split_blocks_by_physical_page(
+                group_blocks,
+                target_tokens=cfg.child_target_tokens,
+                max_tokens=cfg.child_max_tokens,
+                overlap_tokens=cfg.child_overlap_tokens,
+            )
         child_ids: list[str] = []
+        first_table_child_id: str | None = None
         for child_ord, (piece, child_page_start, child_page_end) in enumerate(child_pieces):
             pt = count_tokens(piece)
             # Build embedding text: heading breadcrumb + content
@@ -455,7 +611,19 @@ def build_parent_child_chunks(
                 parent_id, child_ord, piece,
                 strategy=cfg.strategy, version=cfg.version,
             )
+            if is_isolated_table and first_table_child_id is None:
+                first_table_child_id = child_id
             child_ids.append(child_id)
+
+            child_metadata: dict[str, object] = {}
+            if is_isolated_table and table_id is not None:
+                child_metadata = {
+                    "block_type": "table",
+                    "table_id": table_id,
+                    "table_header_chunk_id": first_table_child_id,
+                }
+                if table_columns:
+                    child_metadata["table_columns"] = table_columns
 
             child = ChildChunk(
                 chunk_id=child_id,
@@ -473,10 +641,11 @@ def build_parent_child_chunks(
                 token_count=pt,
                 source_hash=_content_hash(piece),
                 parent_source_hash=parent_hash,
-                parser="PyMuPDF",
-                parser_version="1.28.0",
+                parser=resolved_parser,
+                parser_version=resolved_parser_version,
                 chunking_strategy=cfg.strategy,
                 chunking_version=cfg.version,
+                metadata=child_metadata,
             )
             children.append(child)
 

@@ -44,9 +44,13 @@ class GenerationChunkManifest:
     lexical_index_hash: str = ""
     lexical_index_bytes_sha256: str = ""
     parent_snapshot_hash: str = ""
+    provenance_schema_version: int | None = None
+    config_snapshot: dict[str, object] | None = None
+    declared_strategy_hash: str | None = None
+    actual_provenance_hash: str | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "generation_id": self.generation_id,
             "schema_version": self.schema_version,
             "count": self.count,
@@ -57,6 +61,15 @@ class GenerationChunkManifest:
             "documents": list(self.documents),
             "created_at": self.created_at,
         }
+        if self.provenance_schema_version is not None:
+            payload["provenance_schema_version"] = self.provenance_schema_version
+        if self.config_snapshot is not None:
+            payload["config_snapshot"] = dict(self.config_snapshot)
+        if self.declared_strategy_hash is not None:
+            payload["declared_strategy_hash"] = self.declared_strategy_hash
+        if self.actual_provenance_hash is not None:
+            payload["actual_provenance_hash"] = self.actual_provenance_hash
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +108,9 @@ def freeze_generation_child_chunks(
     document_children: Iterable[tuple[Any, Any]],
     document_parents: Iterable[tuple[Any, Any]] = (),
     replace_existing: bool = False,
+    document_provenance: Mapping[str, Mapping[str, object]] | None = None,
+    config_snapshot: Mapping[str, object] | None = None,
+    declared_strategy_hash: str | None = None,
 ) -> GenerationChunkManifest:
     """Atomically publish one generation's canonical ChildChunk snapshot.
 
@@ -116,6 +132,21 @@ def freeze_generation_child_chunks(
         child_manifest_hash=child_hash,
     )
     lexical_payload = lexical_index_bytes(lexical_index)
+    bindings = _document_bindings(pairs, records, document_provenance=document_provenance)
+    prov_ver = 1 if (document_provenance is not None or config_snapshot is not None) else None
+    actual_prov_hash: str | None = None
+    if prov_ver is not None:
+        prov_payload = json.dumps(
+            {
+                "child_manifest_hash": child_hash,
+                "documents": list(bindings),
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        actual_prov_hash = hashlib.sha256(prov_payload).hexdigest()
+
     manifest = GenerationChunkManifest(
         generation_id=generation_id,
         schema_version=CHUNK_MANIFEST_SCHEMA_VERSION,
@@ -124,8 +155,12 @@ def freeze_generation_child_chunks(
         lexical_index_hash=lexical_index.artifact_hash,
         lexical_index_bytes_sha256=hashlib.sha256(lexical_payload).hexdigest(),
         parent_snapshot_hash=_hash_records(parent_records),
-        documents=_document_bindings(pairs, records),
+        documents=bindings,
         created_at=datetime.now(UTC).isoformat(),
+        provenance_schema_version=prov_ver,
+        config_snapshot=dict(config_snapshot) if config_snapshot is not None else None,
+        declared_strategy_hash=declared_strategy_hash,
+        actual_provenance_hash=actual_prov_hash,
     )
     retrieval_dir = generation_retrieval_dir(workspace)
     snapshot_path = retrieval_dir / _SNAPSHOT_FILENAME
@@ -403,19 +438,36 @@ def _parent_snapshot_records(document_parents: Iterable[tuple[Any, Any]]) -> lis
 
 
 def _document_bindings(
-    document_children: Iterable[tuple[Any, Any]], records: list[dict[str, object]]
+    document_children: Iterable[tuple[Any, Any]],
+    records: list[dict[str, object]],
+    *,
+    document_provenance: Mapping[str, Mapping[str, object]] | None = None,
 ) -> tuple[dict[str, object], ...]:
     documents: dict[str, dict[str, object]] = {}
     for document, _child in document_children:
         document_id = str(getattr(document, "id", "")).strip()
         if not document_id:
             raise GenerationArtifactError("document binding has no document id")
-        binding = {
+        binding: dict[str, object] = {
             "document_id": document_id,
             "document_version": int(getattr(document, "version", 1)),
             "file_hash": str(getattr(document, "file_hash", "")),
             "document_name": str(getattr(document, "original_file_name", "")),
         }
+        if document_provenance is not None and document_id in document_provenance:
+            prov = document_provenance[document_id]
+            for key in (
+                "parser_used",
+                "parser_version",
+                "fallback_occurred",
+                "fallback_reason",
+                "zip_source_format",
+                "physical_page_count",
+                "parsed_page_count",
+                "provenance_verified",
+            ):
+                if key in prov:
+                    binding[key] = _json_value(prov[key])
         previous = documents.setdefault(document_id, binding)
         if previous != binding:
             raise GenerationArtifactError("document has inconsistent generation bindings")
@@ -423,6 +475,53 @@ def _document_bindings(
     if snapshot_document_ids != set(documents):
         raise GenerationArtifactError("chunk snapshot and document bindings disagree")
     return tuple(documents[document_id] for document_id in sorted(documents))
+
+
+def extract_manifest_document_provenance(
+    manifest: GenerationChunkManifest,
+    records: Iterable[Mapping[str, object]] = (),
+) -> tuple[dict[str, object], ...]:
+    """Return per-document provenance; unauthenticated legacy v2 snapshots yield parser_used='unknown'."""
+    legacy_labels: dict[str, str] = {}
+    for rec in records:
+        doc_id = str(rec.get("document_id") or "")
+        lbl = str(rec.get("parser") or "").strip()
+        if doc_id and lbl and doc_id not in legacy_labels:
+            legacy_labels[doc_id] = lbl
+
+    rows: list[dict[str, object]] = []
+    for doc in manifest.documents:
+        doc_id = str(doc.get("document_id") or "")
+        if manifest.provenance_schema_version == 1 and doc.get("provenance_verified") is True:
+            rows.append(
+                {
+                    "document_id": doc_id,
+                    "parser_used": str(doc.get("parser_used") or "unknown"),
+                    "parser_version": doc.get("parser_version"),
+                    "fallback_occurred": bool(doc.get("fallback_occurred", False)),
+                    "fallback_reason": doc.get("fallback_reason"),
+                    "zip_source_format": doc.get("zip_source_format"),
+                    "physical_page_count": doc.get("physical_page_count"),
+                    "parsed_page_count": doc.get("parsed_page_count"),
+                    "provenance_verified": True,
+                }
+            )
+        else:
+            rows.append(
+                {
+                    "document_id": doc_id,
+                    "parser_used": "unknown",
+                    "parser_version": None,
+                    "fallback_occurred": False,
+                    "fallback_reason": None,
+                    "zip_source_format": None,
+                    "physical_page_count": None,
+                    "parsed_page_count": None,
+                    "provenance_verified": False,
+                    "legacy_parser_label": str(doc.get("legacy_parser_label") or legacy_labels.get(doc_id) or "unknown"),
+                }
+            )
+    return tuple(rows)
 
 
 def _child_to_dict(child: Any) -> dict[str, object]:
@@ -505,6 +604,26 @@ def _manifest_from_dict(value: Any) -> GenerationChunkManifest:
             parent_snapshot_hash=str(value.get("parent_snapshot_hash") or ""),
             documents=tuple(dict(item) for item in documents_raw),
             created_at=str(value["created_at"]),
+            provenance_schema_version=(
+                int(value["provenance_schema_version"])
+                if value.get("provenance_schema_version") is not None
+                else None
+            ),
+            config_snapshot=(
+                dict(value["config_snapshot"])
+                if isinstance(value.get("config_snapshot"), Mapping)
+                else None
+            ),
+            declared_strategy_hash=(
+                str(value["declared_strategy_hash"])
+                if value.get("declared_strategy_hash") is not None
+                else None
+            ),
+            actual_provenance_hash=(
+                str(value["actual_provenance_hash"])
+                if value.get("actual_provenance_hash") is not None
+                else None
+            ),
         )
     except (KeyError, TypeError, ValueError) as error:
         raise GenerationArtifactError("generation chunk manifest is invalid") from error
@@ -676,6 +795,7 @@ __all__ = [
     "GenerationChunkManifest",
     "LegacyLexicalBackfillResult",
     "child_manifest_hash",
+    "extract_manifest_document_provenance",
     "freeze_generation_child_chunks",
     "generation_artifact_evidence",
     "generation_retrieval_dir",

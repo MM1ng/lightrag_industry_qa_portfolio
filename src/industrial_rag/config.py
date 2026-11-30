@@ -208,7 +208,7 @@ class Settings:
     mineru_poll_interval: float = 3.0
     mineru_max_retries: int = 3
     mineru_fallback_to_pymupdf: bool = True
-    mineru_save_raw_response: bool = True
+    mineru_save_raw_response: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -577,7 +577,7 @@ class Settings:
         except ValueError:
             mineru_max_retries = 3
         mineru_fallback_to_pymupdf = (values.get("MINERU_FALLBACK_TO_PYMUPDF") or "true").strip().lower() != "false"
-        mineru_save_raw_response = (values.get("MINERU_SAVE_RAW_RESPONSE") or "true").strip().lower() != "false"
+        mineru_save_raw_response = (values.get("MINERU_SAVE_RAW_RESPONSE") or "false").strip().lower() == "true"
 
         return cls(
             api_key=api_key,

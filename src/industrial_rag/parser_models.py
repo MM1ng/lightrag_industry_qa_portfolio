@@ -194,4 +194,5 @@ class ChildChunk:
             parser_version=str(value["parser_version"]) if value.get("parser_version") else None,
             chunking_strategy=str(value.get("chunking_strategy", "")),
             chunking_version=str(value.get("chunking_version", "1")),
+            metadata=dict(value.get("metadata") or {}),
         )

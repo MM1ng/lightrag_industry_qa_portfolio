@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
+
+from industrial_rag.config import Settings
 
 _REQUIRED_BY_OPERATION = {
     "add": ("source",),
@@ -63,14 +67,17 @@ def build_input_snapshot(
     target: dict[str, Any] | None = None,
     replacement: dict[str, Any] | None = None,
     document_bindings: list[dict[str, Any]] | None = None,
+    strategy_config_snapshot: Mapping[str, Any] | None = None,
+    source_generation_id: str | None = None,
 ) -> dict[str, Any]:
     """Build a versioned immutable execution intent and its semantic digest."""
     if operation not in _REQUIRED_BY_OPERATION:
         raise ValueError(f"unsupported snapshot operation: {operation}")
     if not knowledge_base_id:
         raise ValueError("knowledge_base_id is required")
+    use_v2 = strategy_config_snapshot is not None or source_generation_id is not None
     values: dict[str, Any] = {
-        "schema_version": 1,
+        "schema_version": 2 if use_v2 else 1,
         "operation": operation,
         "knowledge_base_id": knowledge_base_id,
         "base_generation": base_generation,
@@ -80,8 +87,104 @@ def build_input_snapshot(
         "replacement": replacement,
         "document_bindings": document_bindings,
     }
+    if use_v2:
+        if strategy_config_snapshot is not None:
+            values["strategy_config_snapshot"] = dict(strategy_config_snapshot)
+        if source_generation_id is not None:
+            values["source_generation_id"] = source_generation_id
     for key in _REQUIRED_BY_OPERATION[operation]:
         if values[key] in (None, [], {}):
             raise ValueError(f"{key} is required for {operation} snapshot")
     values["input_digest"] = hashlib.sha256(_canonical_bytes(values)).hexdigest()
     return values
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedJobExecutionConfig:
+    """Authoritative config resolved from UpdateJob.checkpoint['input_snapshot']."""
+
+    input_schema_mode: str  # "none" | "v1" | "v2"
+    strategy_config_snapshot: dict[str, Any] | None
+    declared_strategy_hash: str | None
+    source_generation_id: str | None
+
+
+def resolve_job_config_snapshot(
+    job: Any,
+    base_settings: Settings,
+    kb: Any,
+) -> ResolvedJobExecutionConfig:
+    """Resolve and verify UpdateJob config across None / v1 / v2 input_snapshot modes."""
+    from industrial_rag.services.generation_config import (
+        declared_strategy_hash,
+        validate_config_snapshot,
+    )
+
+    checkpoint = dict(getattr(job, "checkpoint", None) or {})
+    input_snapshot = checkpoint.get("input_snapshot")
+    db_snapshot = getattr(job, "strategy_config_snapshot", None)
+    db_hash = getattr(job, "declared_strategy_hash", None)
+
+    if input_snapshot is None:
+        if db_snapshot is not None or db_hash is not None:
+            raise ValueError("job derived config column populated while input_snapshot is None")
+        return ResolvedJobExecutionConfig(
+            input_schema_mode="none",
+            strategy_config_snapshot=None,
+            declared_strategy_hash=None,
+            source_generation_id=None,
+        )
+
+    if not isinstance(input_snapshot, Mapping):
+        raise ValueError("checkpoint.input_snapshot must be an object")
+
+    recorded_digest = input_snapshot.get("input_digest")
+    without_digest = {k: v for k, v in input_snapshot.items() if k != "input_digest"}
+    if recorded_digest and hashlib.sha256(_canonical_bytes(without_digest)).hexdigest() != recorded_digest:
+        raise ValueError("checkpoint.input_snapshot digest verification failed")
+
+    schema_version = int(input_snapshot.get("schema_version") or 1)
+    source_generation_id = (
+        str(input_snapshot["source_generation_id"])
+        if input_snapshot.get("source_generation_id")
+        else None
+    )
+    if schema_version == 1:
+        if db_snapshot is not None or db_hash is not None:
+            raise ValueError("v1 input_snapshot cannot carry derived v2 config columns")
+        return ResolvedJobExecutionConfig(
+            input_schema_mode="v1",
+            strategy_config_snapshot=None,
+            declared_strategy_hash=None,
+            source_generation_id=None,
+        )
+
+    if schema_version != 2:
+        raise ValueError(f"unsupported input_snapshot schema_version: {schema_version}")
+
+    raw_cfg = input_snapshot.get("strategy_config_snapshot")
+    if raw_cfg is None:
+        if db_snapshot is not None or db_hash is not None:
+            raise ValueError("v2 input_snapshot missing strategy_config_snapshot while derived column exists")
+        return ResolvedJobExecutionConfig(
+            input_schema_mode="v2",
+            strategy_config_snapshot=None,
+            declared_strategy_hash=None,
+            source_generation_id=source_generation_id,
+        )
+
+    canonical_cfg = validate_config_snapshot(raw_cfg)
+    computed_hash = declared_strategy_hash(canonical_cfg)
+    if db_snapshot is not None:
+        canonical_db = validate_config_snapshot(db_snapshot)
+        if canonical_db != canonical_cfg:
+            raise ValueError("UpdateJob.strategy_config_snapshot disagrees with checkpoint.input_snapshot")
+    if db_hash is not None and db_hash != computed_hash:
+        raise ValueError("UpdateJob.declared_strategy_hash disagrees with checkpoint.input_snapshot")
+
+    return ResolvedJobExecutionConfig(
+        input_schema_mode="v2",
+        strategy_config_snapshot=canonical_cfg,
+        declared_strategy_hash=computed_hash,
+        source_generation_id=source_generation_id,
+    )

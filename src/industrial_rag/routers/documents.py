@@ -20,6 +20,7 @@ from industrial_rag.repositories.vector_index_generation_repository import (
     VectorIndexGenerationRepository,
 )
 from industrial_rag.routers.schemas import (
+    DocumentReparseRequest,
     DocumentSourceResponse,
     DocumentSummary,
     DocumentTaskResponse,
@@ -465,11 +466,16 @@ async def get_document_source_file(
 async def reparse_document(
     kb_id: str,
     doc_id: str,
+    body: DocumentReparseRequest | None = None,
     _actor: AuthenticatedActor = Depends(require_admin_actor),
     session: AsyncSession = Depends(get_session),
 ) -> DocumentTaskResponse:
     svc = DocumentService(session)
-    result = await svc.request_reparse(kb_id, doc_id)
+    result = await svc.request_reparse(
+        kb_id,
+        doc_id,
+        candidate_config=body.candidate_config if body else None,
+    )
     return DocumentTaskResponse(**result)
 
 
@@ -477,11 +483,16 @@ async def reparse_document(
 async def reindex_document(
     kb_id: str,
     doc_id: str,
+    body: DocumentReparseRequest | None = None,
     _actor: AuthenticatedActor = Depends(require_admin_actor),
     session: AsyncSession = Depends(get_session),
 ) -> DocumentTaskResponse:
     svc = DocumentService(session)
-    result = await svc.request_reindex(kb_id, doc_id)
+    result = await svc.request_reindex(
+        kb_id,
+        doc_id,
+        candidate_config=body.candidate_config if body else None,
+    )
     return DocumentTaskResponse(**result)
 
 

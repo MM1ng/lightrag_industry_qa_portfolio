@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
@@ -12,7 +13,7 @@ from industrial_rag.config import Settings
 from industrial_rag.conversation.query_rewriter import QueryRewriter
 from industrial_rag.db.models import KBStatus, VectorIndexGenerationStatus
 from industrial_rag.errors import AppError, AppErrorCode
-from industrial_rag.kb_runtime_settings import settings_for_knowledge_base
+from industrial_rag.kb_runtime_settings import settings_for_generation
 from industrial_rag.lightrag_service import QueryResult
 from industrial_rag.operational_metrics import operational_metrics
 from industrial_rag.repositories.document_repository import DocumentRepository
@@ -27,9 +28,9 @@ from industrial_rag.safety_policy import evaluate_input
 from industrial_rag.services.generation_artifacts import (
     GenerationArtifactError,
     GenerationArtifactResolver,
+    load_generation_manifest,
 )
 from industrial_rag.storage_layout import resolve_generation_workspace
-from industrial_rag.vector_collections import VectorBackend
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +179,11 @@ class QueryApplicationService:
             generation=generation.generation,
         )
         try:
+            manifest = load_generation_manifest(
+                workspace,
+                expected_generation_id=generation.generation,
+                expected_child_manifest_hash=generation.child_chunks_manifest_hash,
+            )
             chunk_registry = self._artifact_resolver.resolve_registry(
                 workspace,
                 expected_generation_id=generation.generation,
@@ -230,28 +236,42 @@ class QueryApplicationService:
                     "safety_matched_rule": safety.matched_rule,
                 },
             )
-        settings = settings_for_knowledge_base(
+        settings, strategy_fingerprint, _config_authenticated = settings_for_generation(
             self._base_settings,
             kb,
-            backend=VectorBackend(generation.backend),
-            generation=generation.generation,
+            generation,
+            manifest=manifest,
             working_dir=workspace,
+            disable_llm_cache=disable_llm_cache,
         )
-        if disable_llm_cache:
-            settings = replace(settings, enable_llm_cache=False)
+        runtime_role = (
+            "candidate_validation"
+            if (disable_llm_cache or generation.id != kb.active_vector_generation_id)
+            else "active"
+        )
+        runtime_kwargs: dict[str, object] = {"chunk_registry": chunk_registry}
+        sig = inspect.signature(self._runtime_manager.get_runtime)
+        accepts_varkw = any(
+            param.kind is inspect.Parameter.VAR_KEYWORD
+            for param in sig.parameters.values()
+        )
+        if accepts_varkw or "strategy_fingerprint" in sig.parameters:
+            runtime_kwargs["strategy_fingerprint"] = strategy_fingerprint
+        if accepts_varkw or "runtime_role" in sig.parameters:
+            runtime_kwargs["runtime_role"] = runtime_role
         runtime = await self._runtime_manager.get_runtime(
             kb.id,
             settings,
-            chunk_registry=chunk_registry,
+            **runtime_kwargs,
         )
         operational_metrics.set(f"active_generation.{kb.id}", generation.id)
         result = await _run_query_with_timeout(
             runtime,
             retrieval_question,
-            mode=self._base_settings.phase10b_query_mode,
-            top_k=self._base_settings.phase10b_top_k,
-            chunk_top_k=self._base_settings.phase10b_chunk_top_k,
-            timeout_seconds=self._base_settings.qa_request_timeout_seconds,
+            mode=settings.phase10b_query_mode,
+            top_k=settings.phase10b_top_k,
+            chunk_top_k=settings.phase10b_chunk_top_k,
+            timeout_seconds=settings.qa_request_timeout_seconds,
             on_delta=on_delta,
         )
         document_ids = await self._citation_document_ids(

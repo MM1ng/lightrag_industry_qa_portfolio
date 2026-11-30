@@ -258,7 +258,7 @@ class ChunkRegistry:
                 document_name=str(row.get("document_name") or ""),
                 chunk_id=chunk_id,
                 text=str(row.get("content") or ""),
-                page_start=int(row.get("page_start") or 1),
+                page_start=_optional_positive_page(row.get("page_start")),
                 section_path=tuple(str(item) for item in row.get("section_path", ()) or ()),
                 parent_chunk_id=_optional_text(row.get("parent_chunk_id")),
                 previous_chunk_id=_optional_text(
@@ -280,7 +280,7 @@ class ChunkRegistry:
                 document_name=str(row.get("document_name") or ""),
                 chunk_id=parent_chunk_id,
                 text=str(row.get("content") or ""),
-                page_start=int(row.get("page_start") or 1),
+                page_start=_optional_positive_page(row.get("page_start")),
                 section_path=tuple(str(item) for item in row.get("section_path", ()) or ()),
             )
         return records
@@ -323,6 +323,16 @@ class ChunkRegistry:
         return hydrated
 
 
+def _optional_positive_page(value: object) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed >= 1 else None
+
+
 def _optional_text(value: object) -> str | None:
     normalized = str(value or "").strip()
     return normalized or None
@@ -356,9 +366,14 @@ def _canonical_lightrag_hit(
     hit: Mapping[str, Any], child_chunk_id: str, record: Mapping[str, Any]
 ) -> dict[str, Any]:
     document_name = str(record.get("document_name") or "").strip()
-    page_number = int(record.get("page_start") or 1)
-    if not document_name or page_number < 1:
+    if not document_name:
         raise ValueError(f"generation chunk registry has invalid citation metadata: {child_chunk_id}")
+    page_number = _optional_positive_page(record.get("page_start"))
+    raw_file_path = (
+        encode_source_ref(Citation(document_name, page_number, child_chunk_id))
+        if page_number is not None
+        else None
+    )
     return {
         **dict(hit),
         "child_chunk_id": child_chunk_id,
@@ -366,12 +381,12 @@ def _canonical_lightrag_hit(
         "document_id": str(record.get("document_id") or ""),
         "document_name": document_name,
         "page_start": page_number,
-        "page_end": record.get("page_end"),
+        "page_end": _optional_positive_page(record.get("page_end")),
         "section_path": tuple(str(item) for item in record.get("section_path", ()) or ()),
         "section_title": record.get("section_title"),
         "parent_chunk_id": record.get("parent_chunk_id"),
         "content": str(record.get("content") or ""),
-        "file_path": encode_source_ref(Citation(document_name, page_number, child_chunk_id)),
+        "file_path": raw_file_path,
     }
 
 

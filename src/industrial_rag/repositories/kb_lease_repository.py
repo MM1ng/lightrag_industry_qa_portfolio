@@ -259,4 +259,10 @@ class KBLeaseRepository:
             await self._session.rollback()
             return False
         await self._session.flush()
+        for cached in list(self._session.identity_map.values()):
+            if (isinstance(cached, KnowledgeBase) and cached.id == kb_id) or (
+                isinstance(cached, VectorIndexGeneration)
+                and cached.knowledge_base_id == kb_id
+            ):
+                await self._session.refresh(cached)
         return True

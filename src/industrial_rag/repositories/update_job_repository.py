@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import exists, select, update
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from industrial_rag.db.models import (
@@ -585,6 +585,102 @@ class UpdateJobRepository:
                 current_stage="failed",
                 error_code=error_code,
                 sanitized_error_message=sanitized_error_message,
+                finished_at=now,
+                heartbeat_at=now,
+                updated_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        changed = await self._session.execute(statement)
+        await self._session.commit()
+        return changed.rowcount == 1
+
+    async def request_cancel(
+        self,
+        kb_id: str,
+        job_id: str,
+        *,
+        actor: str,
+        now: datetime,
+    ) -> bool:
+        """Persist non-blocking in-flight cancellation intent even while build holds the KB lease."""
+        statement = (
+            update(UpdateJob)
+            .where(
+                UpdateJob.id == job_id,
+                UpdateJob.knowledge_base_id == kb_id,
+                UpdateJob.status.notin_(
+                    [
+                        UpdateJobStatus.promoted,
+                        UpdateJobStatus.rolled_back,
+                        UpdateJobStatus.cancelled,
+                    ]
+                ),
+            )
+            .values(
+                cancel_requested_at=func.coalesce(UpdateJob.cancel_requested_at, now),
+                approved_by=actor,
+                updated_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        changed = await self._session.execute(statement)
+        return changed.rowcount == 1
+
+    async def get_cancel_state(
+        self,
+        job_id: str,
+    ) -> tuple[UpdateJobStatus | None, datetime | None]:
+        """Fetch live cancel state bypassing ORM identity-map cache."""
+        statement = select(UpdateJob.status, UpdateJob.cancel_requested_at).where(
+            UpdateJob.id == job_id
+        )
+        row = (await self._session.execute(statement)).first()
+        if row is None:
+            return None, None
+        return row[0], row[1]
+
+    async def mark_cancelled_fenced(
+        self,
+        job_id: str,
+        *,
+        knowledge_base_id: str,
+        worker_id: str,
+        lease_token: str,
+        fencing_token: int,
+        attempt: int,
+        actor: str | None,
+        now: datetime,
+    ) -> bool:
+        """Persist cancelled status while the exact job claimant still owns the KB lease."""
+        current_lease = exists(
+            select(KBOperationLease.knowledge_base_id).where(
+                KBOperationLease.knowledge_base_id == knowledge_base_id,
+                KBOperationLease.lock_owner == worker_id,
+                KBOperationLease.lease_token == lease_token,
+                KBOperationLease.fencing_token == fencing_token,
+                KBOperationLease.expires_at > now,
+            )
+        )
+        statement = (
+            update(UpdateJob)
+            .where(
+                UpdateJob.id == job_id,
+                UpdateJob.knowledge_base_id == knowledge_base_id,
+                UpdateJob.worker_id == worker_id,
+                UpdateJob.lease_token == lease_token,
+                UpdateJob.fencing_token == fencing_token,
+                UpdateJob.attempt == attempt,
+                UpdateJob.lease_expires_at > now,
+                current_lease,
+            )
+            .values(
+                status=UpdateJobStatus.cancelled,
+                current_stage="cancelled",
+                approved_by=actor or UpdateJob.approved_by,
+                cancel_requested_at=func.coalesce(UpdateJob.cancel_requested_at, now),
+                error_code="MINERU_JOB_CANCELLED",
+                sanitized_error_message="Update job cancelled",
                 finished_at=now,
                 heartbeat_at=now,
                 updated_at=now,

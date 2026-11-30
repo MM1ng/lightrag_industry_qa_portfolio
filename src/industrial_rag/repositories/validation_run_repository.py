@@ -96,3 +96,18 @@ class ValidationRunRepository:
             )
         result = await self._session.execute(statement)
         return result.scalars().first()
+
+    async def latest_passed_any_age(self, generation_id: str) -> ValidationRun | None:
+        """Return the most recent passing validation run regardless of TTL (for emergency rollback audit)."""
+        statement = (
+            select(ValidationRun)
+            .where(
+                ValidationRun.generation_id == generation_id,
+                ValidationRun.status == ValidationRunStatus.passed,
+                ValidationRun.passed.is_(True),
+            )
+            .order_by(ValidationRun.finished_at.desc())
+            .limit(1)
+        )
+        result = await self._session.execute(statement)
+        return result.scalars().first()

@@ -197,7 +197,7 @@ def test_chunk_to_registry_to_citation_page_consistency() -> None:
     ctx = registry.context_records(knowledge_base_id="kb", generation_id="gen")
     assert ctx[roundtripped.chunk_id].page_start == 29
 
-    # 真实跨页短章节按物理页拆成两个单页子块，同时无页码旧块保持 None 并在引用阶段沿用既有回退 1
+    # 真实跨页短章节按物理页拆成两个单页子块；无页码旧块保持 page_start=None，不再在引用阶段伪造第 1 页
     edge_parents, edge_children = build_parent_child_chunks(
         [
             ParsedBlock(
@@ -246,11 +246,16 @@ def test_chunk_to_registry_to_citation_page_consistency() -> None:
             }
         }
     )
+    legacy_row = next(
+        row for row in edge_hydrated["data"]["chunks"]
+        if row["child_chunk_id"] == legacy_children[0].chunk_id
+    )
+    assert legacy_row["page_start"] is None
+    assert legacy_row["file_path"] is None
     edge_cits = collect_citations(edge_hydrated)
     assert [(c.source_file, c.page_number) for c in edge_cits] == [
         ("2196-ANSI-Manual-Chinese.pdf", 28),
         ("2196-ANSI-Manual-Chinese.pdf", 29),
-        ("legacy.pdf", 1),
     ]
 
 

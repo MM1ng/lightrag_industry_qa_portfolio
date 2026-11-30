@@ -94,6 +94,8 @@ class DocumentRepository:
         parent_chunk_count: int,
         child_chunk_count: int,
         now: datetime,
+        parser_name: str | None = None,
+        parser_version: str = "1.28.0",
     ) -> bool:
         """Persist parse metadata only while the registering claimant remains current."""
         current_job = exists(
@@ -116,6 +118,17 @@ class DocumentRepository:
                 KBOperationLease.expires_at > now,
             )
         )
+        values_map: dict[str, Any] = {
+            "page_count": page_count,
+            "parent_chunk_count": parent_chunk_count,
+            "child_chunk_count": child_chunk_count,
+            "parse_status": "done",
+            "status": DocumentStatus.parsed,
+            "parser_version": parser_version,
+            "updated_at": now,
+        }
+        if parser_name is not None:
+            values_map["parser_name"] = parser_name
         statement = (
             update(Document)
             .where(
@@ -124,15 +137,7 @@ class DocumentRepository:
                 current_job,
                 current_lease,
             )
-            .values(
-                page_count=page_count,
-                parent_chunk_count=parent_chunk_count,
-                child_chunk_count=child_chunk_count,
-                parse_status="done",
-                status=DocumentStatus.parsed,
-                parser_version="1.28.0",
-                updated_at=now,
-            )
+            .values(**values_map)
             .execution_options(synchronize_session=False)
         )
         result = await self._session.execute(statement)

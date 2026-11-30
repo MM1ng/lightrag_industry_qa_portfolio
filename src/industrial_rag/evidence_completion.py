@@ -20,7 +20,7 @@ class ContextRecord:
     document_name: str
     chunk_id: str
     text: str
-    page_start: int
+    page_start: int | None
     section_path: tuple[str, ...] = ()
     parent_chunk_id: str | None = None
     previous_chunk_id: str | None = None

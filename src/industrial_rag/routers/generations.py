@@ -11,6 +11,8 @@ from industrial_rag.auth import AuthenticatedActor, require_admin_actor
 from industrial_rag.db.session import get_session
 from industrial_rag.routers.schemas import (
     GenerationActionResponse,
+    GenerationRepublishRequest,
+    GenerationRepublishResponse,
     GenerationSummary,
     GenerationValidateRequest,
     GenerationValidateResponse,
@@ -107,6 +109,31 @@ async def rollback_generation(
     if runtime_manager is not None:
         await runtime_manager.evict_runtime(kb_id)
     return GenerationActionResponse(**result)
+
+
+@router.post(
+    "/{generation_id}/republish",
+    status_code=202,
+    response_model=GenerationRepublishResponse,
+)
+async def republish_generation(
+    kb_id: str,
+    generation_id: str,
+    request: Request,
+    body: GenerationRepublishRequest | None = None,
+    actor: AuthenticatedActor = Depends(require_admin_actor),
+    session: AsyncSession = Depends(get_session),
+) -> GenerationRepublishResponse:
+    svc = IncrementalUpdateService(session)
+    result = await svc.reindex_kb(
+        kb_id,
+        source_generation_id=generation_id,
+        candidate_config=body.candidate_config if body else None,
+        request_id=getattr(request.state, "request_id", None),
+        trace_id=getattr(request.state, "trace_id", None),
+        created_by=actor.actor,
+    )
+    return GenerationRepublishResponse(**result)
 
 
 @router.get("/{generation_id}/diff")

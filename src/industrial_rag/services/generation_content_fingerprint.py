@@ -67,6 +67,7 @@ class GenerationContentFingerprintService:
         measure_qdrant: bool = True,
     ) -> GenerationEvidenceFingerprint:
         from industrial_rag.services.generation_artifacts import generation_artifact_evidence
+        from industrial_rag.services.generation_config import resolve_generation_config
 
         artifact_evidence = (
             generation_artifact_evidence(
@@ -79,6 +80,8 @@ class GenerationContentFingerprintService:
             if require_frozen_artifact
             else None
         )
+        manifest_obj = artifact_evidence.manifest if artifact_evidence else None
+        resolved_cfg = resolve_generation_config(generation, manifest_obj)
         manifest_hash = stable_hash(
             {
                 "document": generation.document_manifest_hash,
@@ -97,16 +100,19 @@ class GenerationContentFingerprintService:
                 ),
             }
         )
-        strategy_hash = stable_hash(
-            {
-                "llm_model": self._settings.llm_model,
-                "embedding_model": self._settings.embedding_model,
-                "embedding_dim": self._settings.embedding_dim,
-                "chunk_token_size": self._settings.chunk_token_size,
-                "query_mode": "mix",
-                "llm_cache": False,
-            }
-        )
+        if resolved_cfg.config_authenticated and resolved_cfg.declared_strategy_hash is not None:
+            strategy_hash = resolved_cfg.declared_strategy_hash
+        else:
+            strategy_hash = stable_hash(
+                {
+                    "llm_model": self._settings.llm_model,
+                    "embedding_model": self._settings.embedding_model,
+                    "embedding_dim": self._settings.embedding_dim,
+                    "chunk_token_size": self._settings.chunk_token_size,
+                    "query_mode": "mix",
+                    "llm_cache": False,
+                }
+            )
         job = await self._jobs.find_by_candidate(generation.id)
         snapshot = (job.result or {}).get("documents") if job is not None else None
         if snapshot is None:

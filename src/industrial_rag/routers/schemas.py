@@ -114,6 +114,11 @@ class DocumentTaskResponse(BaseModel):
     status: str
 
 
+class DocumentReparseRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    candidate_config: dict[str, Any] | None = None
+
+
 class TaskSummary(BaseModel):
     id: str
     knowledge_base_id: str
@@ -181,6 +186,24 @@ class GenerationActionResponse(BaseModel):
     idempotent: bool = False
     active_generation_id: str | None = None
     previous_generation_id: str | None = None
+    rollback_mode: str | None = None
+    validation_evidence_expired: bool | None = None
+
+
+class GenerationRepublishRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    candidate_config: dict[str, Any] | None = None
+
+
+class GenerationRepublishResponse(BaseModel):
+    status: str
+    knowledge_base_id: str
+    operation: str = "reindex"
+    job_id: str | None = None
+    source_generation_id: str | None = None
+    candidate_generation_id: str | None = None
+    candidate_generation: str | None = None
+    metrics: dict[str, Any] | None = None
 
 
 class GenerationValidateRequest(BaseModel):

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from industrial_rag.config import Settings
 from industrial_rag.db.models import KBStatus, TaskType
 from industrial_rag.errors import AppError, AppErrorCode
 from industrial_rag.repositories.document_repository import DocumentRepository
@@ -16,6 +18,10 @@ from industrial_rag.repositories.knowledge_base_repository import (
     KnowledgeBaseRepository,
 )
 from industrial_rag.repositories.task_repository import TaskRepository
+from industrial_rag.services.generation_config import (
+    build_candidate_config_snapshot,
+    declared_strategy_hash,
+)
 from industrial_rag.storage_layout import document_stored_path
 
 logger = logging.getLogger(__name__)
@@ -29,10 +35,11 @@ PDF_MAGIC = b"%PDF-"
 
 
 class DocumentService:
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, *, settings: Settings | None = None) -> None:
         self._doc_repo = DocumentRepository(session)
         self._kb_repo = KnowledgeBaseRepository(session)
         self._task_repo = TaskRepository(session)
+        self._settings = settings
 
     # ------------------------------------------------------------------
     # Upload
@@ -162,33 +169,81 @@ class DocumentService:
     # Reparse / Reindex
     # ------------------------------------------------------------------
 
-    async def request_reparse(self, kb_id: str, doc_id: str) -> Any:
+    def _effective_settings(self) -> Settings:
+        if self._settings is not None:
+            return self._settings
+        return Settings.from_env()
+
+    async def _freeze_task_candidate_config(
+        self,
+        kb_id: str,
+        candidate_config: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
+        if candidate_config is None:
+            return {}
+        kb = await self._kb_repo.get(kb_id)
+        if kb is None:
+            raise AppError(AppErrorCode.knowledge_base_not_found, f"知识库不存在: {kb_id}")
+        try:
+            cfg_snapshot = build_candidate_config_snapshot(
+                self._effective_settings(),
+                kb,
+                candidate_override=candidate_config,
+            )
+        except ValueError as exc:
+            raise AppError(AppErrorCode.invalid_parameter, str(exc), status_code=400) from exc
+        return {
+            "candidate_config": dict(candidate_config),
+            "strategy_config_snapshot": cfg_snapshot,
+            "declared_strategy_hash": declared_strategy_hash(cfg_snapshot),
+        }
+
+    async def request_reparse(
+        self,
+        kb_id: str,
+        doc_id: str,
+        *,
+        candidate_config: Mapping[str, Any] | None = None,
+    ) -> Any:
         doc = await self.get(kb_id, doc_id)
         if await self._has_active_task(doc_id):
             raise AppError(
                 AppErrorCode.task_already_running, "文档已有运行中的任务", status_code=409
             )
 
+        payload: dict[str, Any] = {"file_name": doc.original_file_name}
+        payload.update(await self._freeze_task_candidate_config(kb_id, candidate_config))
         task = await self._task_repo.create(
             knowledge_base_id=kb_id,
             document_id=doc_id,
             task_type=TaskType.reparse,
-            payload={"file_name": doc.original_file_name},
+            payload=payload,
         )
         return {"task_id": task.id, "document_id": doc_id, "status": "pending"}
 
-    async def request_reindex(self, kb_id: str, doc_id: str) -> Any:
+    async def request_reindex(
+        self,
+        kb_id: str,
+        doc_id: str,
+        *,
+        candidate_config: Mapping[str, Any] | None = None,
+    ) -> Any:
         doc = await self.get(kb_id, doc_id)
         if await self._has_active_task(doc_id):
             raise AppError(
                 AppErrorCode.task_already_running, "文档已有运行中的任务", status_code=409
             )
 
+        payload: dict[str, Any] = {
+            "file_name": doc.original_file_name,
+            "reason": "manual reindex request",
+        }
+        payload.update(await self._freeze_task_candidate_config(kb_id, candidate_config))
         task = await self._task_repo.create(
             knowledge_base_id=kb_id,
             document_id=doc_id,
             task_type=TaskType.reindex,
-            payload={"file_name": doc.original_file_name, "reason": "manual reindex request"},
+            payload=payload,
         )
         return {"task_id": task.id, "document_id": doc_id, "status": "pending"}
 

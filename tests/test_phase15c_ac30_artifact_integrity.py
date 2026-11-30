@@ -313,6 +313,8 @@ async def test_candidate_ingest_marks_its_frozen_workspace_before_lightrag_initi
             parent_chunk_id="parent-1",
             document_id=document.id,
             document_name=document.original_file_name,
+            page_start=1,
+            page_end=1,
             content="complete artifact",
             embedding_content="complete artifact",
         )

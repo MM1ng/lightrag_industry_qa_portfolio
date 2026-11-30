@@ -88,6 +88,7 @@ class GenerationValidationService:
             CanonicalValidationRunner,
             write_validation_artifact,
         )
+        from industrial_rag.services.generation_config import resolve_generation_config
         from industrial_rag.services.generation_content_fingerprint import (
             GenerationContentFingerprintService,
             stable_hash,
@@ -107,6 +108,12 @@ class GenerationValidationService:
         )
         policy = resolved.policy
         structure_failed = not gates["frozen_snapshot_consistency"]["passed"]
+        resolved_cfg = resolve_generation_config(generation, manifest)
+        configured_model = (
+            str(resolved_cfg.snapshot["query"]["llm_model"])
+            if resolved_cfg.snapshot is not None
+            else self._settings.llm_model
+        )
         blocked = not resolved.admitted and not structure_failed
         gates["acceptance_data"] = {
             "status": "SKIPPED" if not resolved.admitted else "PASS",
@@ -135,7 +142,7 @@ class GenerationValidationService:
             validation_policy_fingerprint=resolved.fingerprint,
             effective_questions_sha256=resolved.snapshot["effective_questions_sha256"],
             app_git_commit=evidence.app_git_commit,
-            configured_model=self._settings.llm_model,
+            configured_model=configured_model,
             strategy_fingerprint=evidence.strategy_fingerprint,
             generation_manifest_hash=evidence.generation_manifest_hash,
             qdrant_content_fingerprint=evidence.qdrant_content_fingerprint,

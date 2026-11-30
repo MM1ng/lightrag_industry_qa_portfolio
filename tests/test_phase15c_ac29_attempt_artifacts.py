@@ -288,11 +288,11 @@ async def test_candidate_build_consumes_only_its_context_owned_attempt_artifact(
             service = IncrementalUpdateService(session, settings=Settings(api_key="ac29"))
             job_a = UpdateJob(id=job_id, knowledge_base_id=kb_id, operation=UpdateOperation.add, attempt=1)
             job_b = UpdateJob(id=job_id, knowledge_base_id=kb_id, operation=UpdateOperation.add, attempt=2)
-            pairs_a, _, _ = await service._candidate_snapshot_pairs(
+            pairs_a, _, _, _ = await service._candidate_snapshot_pairs(
                 kb_id=kb_id, active=None, job=job_a, changed_document=document,
                 old_document=None, parsed_artifact_reference=artifact_a,
             )
-            pairs_b, _, _ = await service._candidate_snapshot_pairs(
+            pairs_b, _, _, _ = await service._candidate_snapshot_pairs(
                 kb_id=kb_id, active=None, job=job_b, changed_document=document,
                 old_document=None, parsed_artifact_reference=artifact_b,
             )

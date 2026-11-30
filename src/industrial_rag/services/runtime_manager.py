@@ -77,9 +77,18 @@ class RuntimeCacheKey:
     embedding_model: str
     embedding_dim: int
     vector_workspace: str | None = None
+    strategy_fingerprint: str | None = None
+    runtime_role: str = "active"
 
     @classmethod
-    def from_settings(cls, kb_id: str, settings: Settings) -> RuntimeCacheKey:
+    def from_settings(
+        cls,
+        kb_id: str,
+        settings: Settings,
+        *,
+        strategy_fingerprint: str | None = None,
+        runtime_role: str = "active",
+    ) -> RuntimeCacheKey:
         return cls(
             kb_id=kb_id,
             vector_backend=settings.vector_backend.value,
@@ -90,6 +99,8 @@ class RuntimeCacheKey:
             embedding_model=settings.embedding_model,
             embedding_dim=settings.embedding_dim,
             vector_workspace=settings.vector_workspace,
+            strategy_fingerprint=strategy_fingerprint,
+            runtime_role=runtime_role,
         )
 
 
@@ -113,14 +124,21 @@ class KnowledgeBaseRuntimeManager:
         settings: Settings,
         *,
         chunk_registry: ChunkRegistry | None = None,
+        strategy_fingerprint: str | None = None,
+        runtime_role: str = "active",
     ) -> Any:
-        key = RuntimeCacheKey.from_settings(kb_id, settings)
+        key = RuntimeCacheKey.from_settings(
+            kb_id,
+            settings,
+            strategy_fingerprint=strategy_fingerprint,
+            runtime_role=runtime_role,
+        )
         cached = self._runtimes.get(key)
         if cached is not None and cached.initialized:
             operational_metrics.increment("runtime_cache_hit_total")
             return cached
         operational_metrics.increment("runtime_cache_miss_total")
-        lock = self._locks.setdefault(kb_id, asyncio.Lock())
+        lock = self._locks.setdefault(f"{kb_id}:{runtime_role}", asyncio.Lock())
         async with lock:
             cached = self._runtimes.get(key)
             if cached is not None and cached.initialized:
@@ -138,8 +156,9 @@ class KnowledgeBaseRuntimeManager:
             await service.initialize()
             self._runtimes[key] = service
             logger.info(
-                "Runtime created kb=%s backend=%s generation=%s workspace=%s",
+                "Runtime created kb=%s role=%s backend=%s generation=%s workspace=%s",
                 kb_id,
+                runtime_role,
                 key.vector_backend,
                 key.generation,
                 key.workspace,
@@ -154,7 +173,8 @@ class KnowledgeBaseRuntimeManager:
                 await service.close()
             except Exception:
                 logger.warning("Error closing runtime for kb=%s", kb_id, exc_info=True)
-        self._locks.pop(kb_id, None)
+        for lock_key in [k for k in self._locks if k == kb_id or k.startswith(f"{kb_id}:")]:
+            self._locks.pop(lock_key, None)
 
     async def evict_runtime(self, kb_id: str) -> None:
         await self.close_runtime(kb_id)
@@ -168,7 +188,11 @@ class KnowledgeBaseRuntimeManager:
         return any(key.kb_id == kb_id for key in self._runtimes)
 
     async def _close_mismatched_kb_runtimes(self, kb_id: str, *, keep: RuntimeCacheKey) -> None:
-        for key in [key for key in self._runtimes if key.kb_id == kb_id and key != keep]:
+        for key in [
+            key
+            for key in self._runtimes
+            if key.kb_id == kb_id and key.runtime_role == keep.runtime_role and key != keep
+        ]:
             service = self._runtimes.pop(key)
             await service.close()
 

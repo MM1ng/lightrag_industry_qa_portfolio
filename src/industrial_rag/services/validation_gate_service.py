@@ -9,13 +9,23 @@ from pathlib import Path
 
 from industrial_rag.config import Settings
 from industrial_rag.errors import AppError, AppErrorCode
+from industrial_rag.repositories.update_job_repository import UpdateJobRepository
 from industrial_rag.repositories.validation_run_repository import ValidationRunRepository
-from industrial_rag.services.generation_artifacts import GenerationArtifactError
+from industrial_rag.services.generation_artifacts import (
+    GenerationArtifactError,
+    extract_manifest_document_provenance,
+    generation_artifact_evidence,
+)
+from industrial_rag.services.generation_config import (
+    GenerationConfigIntegrityError,
+    resolve_generation_config,
+)
 from industrial_rag.services.generation_content_fingerprint import (
     GenerationContentFingerprintService,
     stable_hash,
 )
 from industrial_rag.services.golden_set_policy import RUNNER_VERSION
+from industrial_rag.storage_layout import resolve_generation_workspace
 
 
 class ValidationGateService:
@@ -115,9 +125,52 @@ class ValidationGateService:
         except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
             self._stale("validation artifact is malformed")
         try:
+            artifact_evidence = generation_artifact_evidence(
+                resolve_generation_workspace(
+                    generation.workspace_path, kb_id=kb_id, generation=generation.generation
+                ),
+                expected_generation_id=generation.generation,
+                expected_child_manifest_hash=generation.child_chunks_manifest_hash,
+            )
+            resolved_cfg = resolve_generation_config(generation, artifact_evidence.manifest)
             current = await self._fingerprints.calculate(kb_id, generation)
-        except GenerationArtifactError:
-            self._stale("frozen generation snapshot is missing or changed")
+        except (GenerationArtifactError, GenerationConfigIntegrityError) as exc:
+            self._stale(f"frozen generation snapshot or config integrity error: {exc}")
+
+        if resolved_cfg.snapshot is not None:
+            parse_cfg = resolved_cfg.snapshot["parse"]
+            if parse_cfg.get("strict_parser_policy") == "mineru_only":
+                scope = parse_cfg.get("strict_parser_scope", "changed_doc_only")
+                prov_rows = extract_manifest_document_provenance(
+                    artifact_evidence.manifest, artifact_evidence.records
+                )
+                target_doc_ids: set[str] | None = None
+                if scope == "changed_doc_only":
+                    job = await UpdateJobRepository(self._session).find_by_candidate(generation.id)
+                    if job is not None and job.document_id:
+                        target_doc_ids = {job.document_id}
+                bad_docs = [
+                    str(row.get("document_id") or "")
+                    for row in prov_rows
+                    if (target_doc_ids is None or row.get("document_id") in target_doc_ids)
+                    and (
+                        row.get("provenance_verified") is not True
+                        or row.get("parser_used") != "mineru_online"
+                        or row.get("fallback_occurred") is True
+                    )
+                ]
+                if bad_docs:
+                    raise AppError(
+                        AppErrorCode.generation_invalid_state,
+                        f"parser_provenance_mismatch: {','.join(bad_docs)}",
+                        status_code=409,
+                    )
+
+        expected_configured_model = (
+            str(resolved_cfg.snapshot["query"]["llm_model"])
+            if resolved_cfg.snapshot is not None
+            else self._settings.llm_model
+        )
         expected = {
             "validation_policy": resolved.fingerprint,
             "app_git_commit": current.app_git_commit,
@@ -131,7 +184,7 @@ class ValidationGateService:
         comparisons = {
             "runner": run.runner_version == RUNNER_VERSION,
             "app_git_commit": run.app_git_commit == current.app_git_commit,
-            "model": run.configured_model == self._settings.llm_model,
+            "model": run.configured_model == expected_configured_model,
             "strategy": run.strategy_fingerprint == current.strategy_fingerprint,
             "manifest": run.generation_manifest_hash == current.generation_manifest_hash,
             "qdrant": run.qdrant_content_fingerprint == current.qdrant_content_fingerprint,

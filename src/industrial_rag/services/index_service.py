@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from industrial_rag.config import Settings
+from industrial_rag.errors import AppError, AppErrorCode
 from industrial_rag.kb_runtime_settings import settings_for_knowledge_base
 from industrial_rag.repositories.document_repository import DocumentRepository
 from industrial_rag.repositories.knowledge_base_repository import KnowledgeBaseRepository
@@ -26,6 +27,10 @@ from industrial_rag.services.generation_artifacts import (
     load_generation_child_chunks,
 )
 from industrial_rag.services.generation_fingerprint_service import build_generation_fingerprint
+from industrial_rag.services.mineru_parse_core import (
+    ParsePipelineError,
+    verify_parsed_directory_provenance,
+)
 from industrial_rag.services.parse_service import load_child_chunks, load_parent_chunks
 from industrial_rag.services.qdrant_collection_service import QdrantCollectionService
 from industrial_rag.storage_layout import (
@@ -78,6 +83,17 @@ class IndexService:
         settings = self._settings or Settings.from_env()
         selected_backend = target_backend or VectorBackend(kb.vector_backend)
 
+        if str(getattr(kb, "parser_name", "PyMuPDF") or "PyMuPDF").lower() in {
+            "mineru",
+            "mineru_online",
+            "mineru_structured_v1",
+        }:
+            raise AppError(
+                AppErrorCode.generation_invalid_state,
+                "strict_candidate_requires_update_job: MinerU parsing must be promoted via UpdateJob",
+                status_code=409,
+            )
+
         all_children: list[tuple[Any, Any]] = []
         all_parents: list[tuple[Any, Any]] = []
         for doc in active_docs:
@@ -85,6 +101,22 @@ class IndexService:
             children = load_child_chunks(parsed_dir)
             if not children:
                 logger.warning("No child chunks for doc=%s, skipping", doc.id)
+            else:
+                try:
+                    verify_parsed_directory_provenance(
+                        parsed_dir / "current",
+                        children,
+                        require_provenance_for_non_pymupdf=True,
+                        forbid_strict_mineru_direct_activation=True,
+                        expected_document_id=doc.id,
+                        expected_file_hash=doc.file_hash,
+                    )
+                except ParsePipelineError as exc:
+                    raise AppError(
+                        AppErrorCode.generation_invalid_state,
+                        f"{exc.error_code}: {exc}",
+                        status_code=409,
+                    ) from exc
             all_children.extend((doc, child) for child in children)
             all_parents.extend((doc, parent) for parent in load_parent_chunks(parsed_dir))
         if not all_children:
@@ -155,16 +187,21 @@ class IndexService:
             boundary = "\n\n<<<INDUSTRIAL_RAG_CHUNK_BOUNDARY>>>\n\n"
             rendered_by_doc: list[tuple[Any, list[str]]] = []
             for doc in active_docs:
+                doc_children = [child for _, child in all_children if _.id == doc.id]
+                for child in doc_children:
+                    if child.page_start is None or child.page_start < 1:
+                        raise RuntimeError(
+                            f"Cannot ingest child chunk without positive page_start: {child.chunk_id}"
+                        )
                 parts = [
                     (
-                        f"{encode_chunk_header(Citation(doc.original_file_name, child.page_start or 1, child.chunk_id))}\n"
-                        f"[来源：{doc.original_file_name}，第{child.page_start or 1}页，"
+                        f"{encode_chunk_header(Citation(doc.original_file_name, child.page_start, child.chunk_id))}\n"
+                        f"[来源：{doc.original_file_name}，第{child.page_start}页，"
                         f"章节：{child.section_title or '未识别章节'}]\n"
                         f"[parent_chunk_id：{child.parent_chunk_id}]\n"
                         f"{child.embedding_content or child.content}"
                     )
-                    for _, child in all_children
-                    if _.id == doc.id
+                    for child in doc_children
                 ]
                 if parts:
                     rendered_by_doc.append((doc, parts))

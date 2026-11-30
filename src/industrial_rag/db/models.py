@@ -440,6 +440,9 @@ class VectorIndexGeneration(Base):
         String(64), nullable=True
     )
     accepted_policy_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    strategy_config_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=None)
+    declared_strategy_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+    actual_provenance_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
 
     knowledge_base: Mapped[KnowledgeBase] = relationship(
         "KnowledgeBase", back_populates="vector_generations", foreign_keys=[knowledge_base_id]
@@ -672,6 +675,8 @@ class UpdateJob(Base):
     attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
     checkpoint: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=None)
+    strategy_config_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=None)
+    declared_strategy_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )

@@ -19,28 +19,33 @@ import json
 import logging
 import re
 import shutil
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from zipfile import BadZipFile, ZipFile
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from industrial_rag.document_parser import DocumentChunk, parse_pdf
+from industrial_rag.config import Settings
+from industrial_rag.document_parser import DocumentChunk
+from industrial_rag.mineru_client import AbortCheck, MinerUClient, MinerUClientConfig
 from industrial_rag.repositories.document_repository import DocumentRepository
 from industrial_rag.repositories.task_repository import TaskRepository
-from industrial_rag.storage_layout import resolve_registered_pdf
-from industrial_rag.structured_chunker import (
-    ChunkerConfig,
-    build_parent_child_chunks,
-    pymupdf_chunks_to_blocks,
+from industrial_rag.services.mineru_parse_core import (
+    MinerUArchiveError,
+    ParsePolicy,
+    extract_mineru_zip,
+    parse_pdf_with_policy,
+    write_parsed_artifacts,
 )
+from industrial_rag.storage_layout import resolve_registered_pdf
+from industrial_rag.structured_chunker import ChunkerConfig
 
 logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# MinerU ZIP → Markdown extraction (from old worktree's _pages_from_mineru_archive)
+# MinerU ZIP -> Markdown extraction compatibility wrapper
 # ---------------------------------------------------------------------------
 
 
@@ -48,36 +53,28 @@ class MinerUOutputError(RuntimeError):
     """MinerU returned a response that cannot be converted into page content."""
 
 
-def _extract_pages_from_mineru_zip(payload: bytes) -> list[dict[str, object]]:
-    """Extract per-page content from a MinerU result ZIP archive."""
+def _extract_pages_from_mineru_zip(
+    payload: bytes,
+    *,
+    pdf_page_count: int | None = None,
+) -> list[dict[str, object]]:
+    """Extract per-page content from a MinerU ZIP via shared core rules."""
     try:
-        with ZipFile(__import__("io").BytesIO(payload)) as archive:
-            names = [
-                name
-                for name in archive.namelist()
-                if name.endswith("_content_list.json")
-            ]
-            if len(names) != 1:
-                raise MinerUOutputError(
-                    "MinerU result archive did not contain content_list.json"
-                )
-            raw_items = json.loads(archive.read(names[0]).decode("utf-8"))
-    except (BadZipFile, KeyError, UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise MinerUOutputError("MinerU result archive was invalid") from error
-
-    if not isinstance(raw_items, list):
-        raise MinerUOutputError("MinerU content list was not a JSON array")
+        extraction = extract_mineru_zip(payload, pdf_page_count=pdf_page_count)
+    except MinerUArchiveError as exc:
+        if exc.error_code == "MINERU_ARCHIVE_MISSING_PAYLOAD":
+            raise MinerUOutputError(
+                "MinerU result archive did not contain content_list.json"
+            ) from exc
+        raise MinerUOutputError(f"MinerU result archive was invalid ({exc.error_code})") from exc
 
     pages: dict[int, list[str]] = {}
-    for item in raw_items:
-        if not isinstance(item, dict):
-            raise MinerUOutputError("MinerU content list item was not an object")
-        page_idx = item.get("page_idx")
-        if isinstance(page_idx, bool) or not isinstance(page_idx, int) or page_idx < 0:
-            raise MinerUOutputError(f"MinerU page_idx was invalid: {page_idx!r}")
+    for item in extraction.items:
+        page_idx = int(item["page_idx"])
         text = (
             item.get("text")
             or item.get("table_body")
+            or item.get("content")
             or item.get("equation_latex")
         )
         if isinstance(text, str) and text.strip():
@@ -177,8 +174,15 @@ class ParseService:
         task_id: str,
         *,
         parsed_base: Path,
+        settings: Settings | None = None,
+        parse_policy: ParsePolicy | None = None,
+        chunker_config: ChunkerConfig | None = None,
+        mineru_client_factory: Callable[[MinerUClientConfig], MinerUClient] | None = None,
+        cancel_event: asyncio.Event | None = None,
+        abort_check: AbortCheck | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> dict[str, Any]:
-        """Execute a full parse and return a manifest dict."""
+        """Execute a full parse via shared core and atomically publish into current/."""
         doc = await self._doc_repo.get(doc_id)
         if doc is None:
             raise RuntimeError(f"Document {doc_id} not found")
@@ -187,54 +191,45 @@ class ParseService:
             doc.file_path, kb_id=kb_id,
             stored_file_name=doc.stored_file_name, file_hash=doc.file_hash,
         )
-
-        # Determine parser
+        effective_settings = settings or Settings.from_env()
         parser_name = getattr(doc, "parser_name", None) or "PyMuPDF"
-        parser_requested = parser_name
-        parser_used = parser_name
-        fallback_reason: str | None = None
+        effective_policy = parse_policy or ParsePolicy(
+            parser_pipeline=(
+                "mineru_structured_v1"
+                if parser_name in ("mineru", "MinerU", "mineru_online", "mineru_structured_v1")
+                else "pymupdf_v1"
+            ),
+            strict_parser_policy="allow_fallback",
+            fallback_to_pymupdf=effective_settings.mineru_fallback_to_pymupdf,
+        )
+        cfg = chunker_config or ChunkerConfig(
+            strategy="mineru-structured-v1" if effective_policy.wants_mineru else "pymupdf-v1",
+            version="1.0.0" if effective_policy.wants_mineru else "0.1.0",
+        )
 
         # Temporary directory for this parse task
         tmp_dir = parsed_base / f"parse-{task_id}"
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
         tmp_dir.mkdir(parents=True, exist_ok=True)
 
         try:
-            # 1. Choose parser and parse
-            source_chunks: list[DocumentChunk] = []
-
-            if parser_name in ("mineru", "MinerU"):
-                source_chunks = await self._try_mineru_parse(
-                    pdf_path, doc.original_file_name, tmp_dir
-                )
-                if not source_chunks:
-                    # MinerU failed — fallback to PyMuPDF
-                    parser_used = "PyMuPDF"
-                    fallback_reason = "MinerU returned no pages or failed"
-                    logger.warning(
-                        "MinerU parse failed for doc=%s, falling back to PyMuPDF", doc_id
-                    )
-                    source_chunks = parse_pdf(pdf_path)
-            else:
-                source_chunks = parse_pdf(pdf_path)
-
-            if not source_chunks:
-                raise RuntimeError("PDF 解析未产生任何块")
-
-            # 2. Convert → ParsedBlocks
-            blocks = pymupdf_chunks_to_blocks(source_chunks, doc.original_file_name)
-            if not blocks:
-                raise RuntimeError("未能生成 ParsedBlock")
-
-            # 3. Build ParentChunk + ChildChunk
-            cfg = ChunkerConfig(strategy="pymupdf-v1")
-            parents, children = build_parent_child_chunks(
-                blocks, doc.original_file_name, config=cfg
+            unified = await parse_pdf_with_policy(
+                pdf_path=pdf_path,
+                source_file=doc.original_file_name,
+                file_hash=doc.file_hash,
+                settings=effective_settings,
+                policy=effective_policy,
+                staging_dir=tmp_dir,
+                chunker_config=cfg,
+                mineru_client_factory=mineru_client_factory,
+                cancel_event=cancel_event,
+                abort_check=abort_check,
+                clock=clock,
             )
-            if not children:
-                raise RuntimeError("未能生成 ChildChunk")
-
-            # 4. Validate
-            pages = max((c.page_end or c.page_start or 1) for c in children)
+            parents = list(unified.parents)
+            children = list(unified.children)
+            pages = unified.page_count
             orphan = sum(
                 1
                 for c in children
@@ -243,18 +238,28 @@ class ParseService:
             if orphan > 0:
                 raise RuntimeError(f"存在 {orphan} 个孤儿 ChildChunk")
 
-            # 5. Write artifacts to tmp dir
-            _write_artifacts(tmp_dir, parents, children, doc, cfg)
+            full_provenance = write_parsed_artifacts(
+                tmp_dir,
+                document_id=doc_id,
+                source_pdf_sha256=doc.file_hash,
+                parents=parents,
+                children=children,
+                provenance=unified.provenance,
+            )
+            parser_used = str(full_provenance["parser_used"])
+            parser_version = str(full_provenance["parser_version"])
+            fallback_reason = full_provenance.get("fallback_reason")
 
             manifest = {
                 "document_id": doc_id,
                 "file_hash": doc.file_hash,
-                "parser_requested": parser_requested,
+                "parser_requested": full_provenance["parser_requested"],
                 "parser_used": parser_used,
-                "parser_version": "1.28.0",
+                "parser_version": parser_version,
+                "fallback_occurred": full_provenance["fallback_occurred"],
                 "fallback_reason": fallback_reason,
-                "chunking_strategy": cfg.strategy,
-                "chunking_version": cfg.version,
+                "chunking_strategy": full_provenance["chunking_strategy"],
+                "chunking_version": full_provenance["chunking_version"],
                 "chunking_config": {
                     "parent_target_tokens": cfg.parent_target_tokens,
                     "child_target_tokens": cfg.child_target_tokens,
@@ -272,20 +277,19 @@ class ParseService:
                 "created_at": datetime.now(tz=UTC).isoformat(),
             }
 
-            # Write manifest
             (tmp_dir / "manifest.json").write_text(
                 json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
                 encoding="utf-8",
             )
 
-            # 6. Atomic swap into production
+            # Atomic swap into production parsed/current (never touches active_vector_generation_id)
             prod_dir = parsed_base / "current"
             backup_dir = parsed_base / f"backup-{task_id}"
             if prod_dir.exists():
                 prod_dir.rename(backup_dir)
             tmp_dir.rename(prod_dir)
 
-            # 7. Update document record
+            # Update document record for normal ingestion path
             await self._doc_repo.update(
                 doc_id,
                 page_count=pages,
@@ -293,27 +297,26 @@ class ParseService:
                 child_chunk_count=len(children),
                 parse_status="done",
                 parser_name=parser_used,
-                parser_version="1.28.0",
-                chunking_strategy=cfg.strategy,
-                chunking_version=cfg.version,
+                parser_version=parser_version,
+                chunking_strategy=str(full_provenance["chunking_strategy"]),
+                chunking_version=str(full_provenance["chunking_version"]),
             )
 
-            # 8. Cleanup backup
             if backup_dir.exists():
                 shutil.rmtree(backup_dir, ignore_errors=True)
 
             logger.info(
-                "Parse succeeded: doc=%s pages=%d parents=%d children=%d parser=%s",
+                "Parse succeeded: doc=%s pages=%d parents=%d children=%d parser=%s fallback=%s",
                 doc_id,
                 pages,
                 len(parents),
                 len(children),
                 parser_used,
+                full_provenance["fallback_occurred"],
             )
             return manifest
 
         except Exception:
-            # Cleanup tmp dir on failure
             if tmp_dir.exists():
                 shutil.rmtree(tmp_dir, ignore_errors=True)
             raise
