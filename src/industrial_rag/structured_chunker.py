@@ -284,6 +284,40 @@ def _split_long_text(
     return result
 
 
+def _split_blocks_by_physical_page(
+    blocks: Sequence[tuple[str, int | None]],
+    target_tokens: int,
+    max_tokens: int,
+    *,
+    overlap_tokens: int = 80,
+) -> list[tuple[str, int | None, int | None]]:
+    """按物理页切分父组块序列并复用 _split_long_text。
+
+    新建且已知页码的可引用子块严格保持单物理页（page_start == page_end == page_num），
+    保留同页内 overlap 与跨页 ParentChunk 上下文，禁止跨页 overlap 或短跨页合并导致
+    单页 Citation 与 content 错页。未知页（page_number=None）保持独立且输出 (None, None)，
+    不与已知页混并，也不发明页码。
+    """
+    page_runs: list[tuple[int | None, list[str]]] = []
+    for part_text, page_num in blocks:
+        if page_runs and page_runs[-1][0] == page_num:
+            page_runs[-1][1].append(part_text)
+        else:
+            page_runs.append((page_num, [part_text]))
+
+    result: list[tuple[str, int | None, int | None]] = []
+    for page_num, parts in page_runs:
+        page_text = "\n\n".join(parts)
+        for piece in _split_long_text(
+            page_text,
+            target_tokens=target_tokens,
+            max_tokens=max_tokens,
+            overlap_tokens=overlap_tokens,
+        ):
+            result.append((piece, page_num, page_num))
+    return result
+
+
 # ---------------------------------------------------------------------------
 # Main chunker entry point
 # ---------------------------------------------------------------------------
@@ -355,21 +389,23 @@ def build_parent_child_chunks(
         section_path = group[0].section_path or ()
         section_title = group[0].section_title
 
-        # Collect text from all blocks
-        group_text_parts: list[str] = []
-        page_start = None
-        page_end = None
+        # Collect text and block-level physical pages from all non-empty blocks
+        group_blocks: list[tuple[str, int | None]] = []
+        fallback_pages: list[int] = []
         for b in group:
-            if b.text.strip():
-                group_text_parts.append(b.text.strip())
+            stripped = b.text.strip()
+            if stripped:
+                group_blocks.append((stripped, b.page_number))
             if b.page_number is not None:
-                if page_start is None:
-                    page_start = b.page_number
-                page_end = b.page_number
+                fallback_pages.append(b.page_number)
 
-        full_text = "\n\n".join(group_text_parts)
+        full_text = "\n\n".join(part for part, _ in group_blocks)
         if not full_text.strip():
             continue
+
+        text_pages = [pg for _, pg in group_blocks if pg is not None] or fallback_pages
+        page_start = min(text_pages) if text_pages else None
+        page_end = max(text_pages) if text_pages else None
 
         parent_tokens = count_tokens(full_text)
         parent_id = make_parent_chunk_id(
@@ -397,15 +433,15 @@ def build_parent_child_chunks(
             metadata={"group_index": group_idx},
         )
 
-        # Split into child-sized pieces
-        child_pieces = _split_long_text(
-            full_text,
+        # Split into child-sized pieces per physical page while keeping the cross-page parent context
+        child_pieces = _split_blocks_by_physical_page(
+            group_blocks,
             target_tokens=cfg.child_target_tokens,
             max_tokens=cfg.child_max_tokens,
             overlap_tokens=cfg.child_overlap_tokens,
         )
         child_ids: list[str] = []
-        for child_ord, piece in enumerate(child_pieces):
+        for child_ord, (piece, child_page_start, child_page_end) in enumerate(child_pieces):
             pt = count_tokens(piece)
             # Build embedding text: heading breadcrumb + content
             breadcrumb = _build_heading_breadcrumb(
@@ -414,9 +450,6 @@ def build_parent_child_chunks(
                 separator=cfg.heading_separator,
             )
             emb_content = f"{breadcrumb}\n{piece}" if breadcrumb else piece
-            (
-                int(parent.page_start) if parent.page_start is not None else 1
-            )
 
             child_id = make_child_chunk_id(
                 parent_id, child_ord, piece,
@@ -430,8 +463,8 @@ def build_parent_child_chunks(
                 document_id=doc_id,
                 document_name=source_file,
                 document_version=doc_ver,
-                page_start=page_start,
-                page_end=page_end,
+                page_start=child_page_start,
+                page_end=child_page_end,
                 section_path=section_path,
                 section_title=section_title,
                 content_type=content_type,

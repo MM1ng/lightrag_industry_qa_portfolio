@@ -1717,7 +1717,7 @@ class IncrementalUpdateService:
                 ),
                 encoding="utf-8",
             )
-        page_count = max((c.page_start or 1) for c in children)
+        page_count = max((c.page_end or c.page_start or 1) for c in children)
         if persist_document_metadata:
             await self._doc_repo.update(
                 doc.id,

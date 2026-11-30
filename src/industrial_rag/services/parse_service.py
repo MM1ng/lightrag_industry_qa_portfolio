@@ -234,7 +234,7 @@ class ParseService:
                 raise RuntimeError("未能生成 ChildChunk")
 
             # 4. Validate
-            pages = max((c.page_start or 1) for c in children)
+            pages = max((c.page_end or c.page_start or 1) for c in children)
             orphan = sum(
                 1
                 for c in children
