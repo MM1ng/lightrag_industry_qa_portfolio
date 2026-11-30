@@ -1,11 +1,11 @@
 # 项目交接
 
-更新于 2026-11-27 · 工业手册问答系统 · Antigravity
+更新于 2026-11-30 · 工业手册问答系统 · Antigravity
 
 ## 接手时先看这里
 
 - 本机仓库：`D:\基于Lightrag的工业手册问答系统\ira-iteration-1`。父目录下的其他检出各有自己的分支和改动。
-- 当前基线：`dev/iteration-1`。`2026-11-27` 已完成工作区 82 个修改文件与 37 个未跟踪文件的全量回归及按功能边界本地拆分提交（`feat(docker)`、`feat(retrieval)`、`feat(evaluation)`、`feat(frontend)` 与本交接提交，未推送远程）。
+- 当前基线：`dev/iteration-1`。`2026-11-27` 已完成历史工作区按功能边界本地拆分提交（基线 `c895778b`）；`2026-11-30` 已完成**阶段 1** 两项低风险补丁的独立本地提交（`2b735498`、`0b115b8d`）及本交接提交，**均未推送远程，容器与存量索引保持现状**。
 - 先读 [AGENTS.md](AGENTS.md) 和 [README.md](README.md)，再按当前任务查看相关差异。多个编码助手轮换时，由接手的助手更新本文件，同一时间只安排一个助手编辑这份工作区。
 
 ```powershell
@@ -14,6 +14,17 @@ git rev-parse --short HEAD
 git status --short --branch --untracked-files=all
 git diff HEAD --stat
 ```
+
+## 2026-11-30 进展 · 阶段 1 低风险补丁验收与本地提交
+
+- **独立本地提交清单**（基于 `dev/iteration-1@c895778b`，零推送、零容器/索引改动）：
+  1. `2b735498` · `fix(prompt): preserve unitless table values verbatim in structured citation prompt`（2 文件，+74）：[lightrag_service.py](src/industrial_rag/lightrag_service.py)、[test_phase10b3j_structured_runtime.py](tests/test_phase10b3j_structured_runtime.py)——在 `_structured_citation_system_prompt` 中明确要求无单位表值逐字保留原始写法，禁止自行补写或换算未出现的单位；离线回放验证自行补写单位的历史输出仍被拒收、原样保留无单位值的新输出通过。
+  2. `0b115b8d` · `fix(chunker): anchor child chunks strictly to physical pages`（5 文件，+726/-22）：[structured_chunker.py](src/industrial_rag/structured_chunker.py)、[parse_service.py](src/industrial_rag/services/parse_service.py)、[incremental_update_service.py](src/industrial_rag/services/incremental_update_service.py)、[test_phase12b3a_r1_hydration.py](tests/test_phase12b3a_r1_hydration.py)、[test_structured_chunker.py](tests/test_structured_chunker.py)——`build_parent_child_chunks` 新增 `_split_blocks_by_physical_page`，保留跨页 `ParentChunk` 上下文的同时使已知页码的 `ChildChunk` 严格保持单物理页（`page_start == page_end == page_num`），未知页保持 `(None, None)` 不发明页码。
+- **生效范围说明**：`S020` 页码锚定修复**从新切块（新构建/重解析的 generation）开始生效**，存量已冻结的旧 generation 仍继续使用原有不可变快照，零停机、无混代风险。
+- **双重验收结果**：
+  - **独立第三方复核（Codex）**：独立复跑 **65 项定向测试**全部通过；用主仓当前代码重新切分两份真实 PDF，均未产生跨物理页子块，`2196` 手册填料环与水封环两段证据均精确落于物理第 **29** 页；全仓 `ruff check`、`git diff --check` 与生产源码禁用词扫描均通过。
+  - **主仓全量离线回归（Antigravity）**：`ruff check src tests` → **All checks passed!**；`git diff --check` → **0 错误**；`src/industrial_rag/` 禁用词扫描 → **0 命中**；全量离线 `pytest -q --basetemp="C:\pt"`（`PYTHONPATH=src;.`）→ **1690 passed, 25 skipped, 0 failed**（`180.51s`，较基线 `c895778b` 净增阶段 1 新增 11 项用例；25 项 skipped 均为未分发受保护原始手册/历史回放产物或需显式开启的真实外部集成用例）。
+- **隔离边界与下一步**：角度候选补丁与表格接地 v3 继续保持隔离暂不合入；当前进入**阶段 2 设计评审**（普通入库与 `UpdateJob` 共用 MinerU 适配器、超时与 PyMuPDF 回退统一契约、以及 generation `strategy_hash` 冻结字段，待设计评审通过后再实施）。
 
 ## 2026-11-27 进展 · 基线收口与 C+ 规程续页回取隔离实测
 
