@@ -5,7 +5,7 @@
 ## 接手时先看这里
 
 - 本机仓库：`D:\基于Lightrag的工业手册问答系统\ira-iteration-1`。父目录下的其他检出各有自己的分支和改动。
-- 当前基线：`dev/iteration-1`。`2026-11-27` 已完成历史工作区按功能边界本地拆分提交（基线 `c895778b`）；`2026-11-30` 已完成**阶段 1** 两项低风险补丁的独立本地提交（`2b735498`、`0b115b8d`）及本交接提交，**均未推送远程，容器与存量索引保持现状**。
+- 当前基线：`dev/iteration-1`。`2026-11-27` 已完成历史工作区按功能边界本地拆分提交（基线 `c895778b`）；`2026-11-30` 已完成**阶段 1** 两项低风险补丁及交接提交（`2b735498`、`0b115b8d`、`5889b465`），以及**阶段 2** MinerU 接入与代际策略冻结代码提交（`6cd78e3b`）和本交接提交，**均未推送远程、未运行生产迁移，容器与存量索引保持现状**。
 - 先读 [AGENTS.md](AGENTS.md) 和 [README.md](README.md)，再按当前任务查看相关差异。多个编码助手轮换时，由接手的助手更新本文件，同一时间只安排一个助手编辑这份工作区。
 
 ```powershell
@@ -15,16 +15,32 @@ git status --short --branch --untracked-files=all
 git diff HEAD --stat
 ```
 
+## 2026-11-30 进展 · 阶段 2 MinerU 接入与代际策略冻结验收及本地提交
+
+- **阶段 2 本地代码提交**（基于 `dev/iteration-1@5889b465`，零推送、零生产迁移、零容器/索引改动，暂不启动阶段 3）：
+  - `6cd78e3b` · `feat(rag): integrate MinerU ingestion and generation safeguards`（**39 文件**：33 个已跟踪文件修改、6 个新增文件，+8205/-561）。
+  - **Alembic 迁移 revision**：`i3c4d5e6f7a8`（[i3c4d5e6f7a8_stage2_generation_config_and_provenance.py](migrations/versions/i3c4d5e6f7a8_stage2_generation_config_and_provenance.py)，仅入库待后续发布窗口执行，本轮未运行生产迁移）。
+  - **核心实现范围**：
+    1. **统一 MinerU 解析核心与失败/取消/超时契约**（[mineru_parse_core.py](src/industrial_rag/services/mineru_parse_core.py)、[mineru_client.py](src/industrial_rag/mineru_client.py)、[parse_service.py](src/industrial_rag/services/parse_service.py)）：普通入库与 `UpdateJob` 共用 `parse_pdf_with_policy`、`ParsePolicy`、`structured_content.json` 优先与物理总页数/未知页防御；`download_result` 将响应头等待、慢流读取、外层任务取消回收与 `.part` 清理纳入统一 `effective_deadline` / `cancel_event` / `MinerULocalIOError` 边界，并用短前缀临时目录与长路径策略兼容 Windows 260 字符限制（含 [qdrant_graph_reader.py](src/industrial_rag/qdrant_graph_reader.py) GraphML 落盘修复）。
+    2. **代际策略冻结与 `v1`/`v2` 全链路一致性**（[generation_config.py](src/industrial_rag/services/generation_config.py)、[generation_artifacts.py](src/industrial_rag/services/generation_artifacts.py)、[generation_fingerprint_service.py](src/industrial_rag/services/generation_fingerprint_service.py)、[update_job_snapshot.py](src/industrial_rag/services/update_job_snapshot.py)、[kb_runtime_settings.py](src/industrial_rag/kb_runtime_settings.py)、[incremental_update_service.py](src/industrial_rag/services/incremental_update_service.py)）：冻结入队 `strategy_config_snapshot` 与 `declared_strategy_hash` 并执行 DB/Manifest 双侧核验；阻止增量候选跨不同 embedding 模型/维度继承向量（提示使用 `reindex` 重建）；`v1` 作业及 legacy 代际通过入队配置、`industrial_rag_index.json`（含 `OSError`/`UnicodeDecodeError`/`JSONDecodeError` 严格 409 防护）与 `embedding_config_hash` 保持构建、Validate 与正式查询一致；保留 `reparse` 活跃文档延迟发布与 `IndexService` 激活前门禁（[index_service.py](src/industrial_rag/services/index_service.py)）。
+    3. **管理路由、并发取消与应急回滚证据绑定**（[documents.py](src/industrial_rag/routers/documents.py)、[generations.py](src/industrial_rag/routers/generations.py)、[schemas.py](src/industrial_rag/routers/schemas.py)、[document_service.py](src/industrial_rag/services/document_service.py)、[handler_impls.py](src/industrial_rag/services/handler_impls.py)、[update_job_repository.py](src/industrial_rag/repositories/update_job_repository.py)、[validation_gate_service.py](src/industrial_rag/services/validation_gate_service.py)）：支持 `reparse`/`reindex` `candidate_config`、`POST .../generations/{generation_id}/republish`、在途构建并发取消，以及应急回滚严格校验 `ValidationRun` 与 `measure_qdrant=True` 指纹绑定。
+- **验收结果（Windows 默认临时目录，纯离线夹具与模拟传输）**：
+  - **P2 小修前全量离线回归（Antigravity）**：Windows 默认临时目录 `pytest -q` → **1716 passed, 25 skipped, 0 failed**（说明：该全量结果为 `kb_runtime_settings.py` P2 小修补充捕获 `UnicodeDecodeError` 之前运行）。
+  - **P2 小修后验证（关闭全部 P1 与 P2）**：
+    - **独立第三方复核（Codex）**：独立复跑阶段 2 定向测试（26 项）与 AC-30 产物完整性测试（9 项）共 **35 项**，全部通过；
+    - **主仓定向验证（Antigravity）**：Windows 默认临时目录运行 [test_stage2_mineru_parse_core.py](tests/test_stage2_mineru_parse_core.py)、[test_stage2_unknown_page_and_transport.py](tests/test_stage2_unknown_page_and_transport.py)、[test_stage2_generation_config_and_gates.py](tests/test_stage2_generation_config_and_gates.py) 与 [test_phase15c_ac30_artifact_integrity.py](tests/test_phase15c_ac30_artifact_integrity.py) → **35 passed**；`ruff check src tests` → **All checks passed!**；`git diff --check` → **0 错误**。
+- **当前状态**：阶段 2 已完成实现、独立复核及本地提交（`6cd78e3b`）；等待后续人工评估切换窗口执行 Alembic `i3c4d5e6f7a8` 迁移与两份真实手册隔离验证，**暂不启动阶段 3**。
+
 ## 2026-11-30 进展 · 阶段 1 低风险补丁验收与本地提交
 
 - **独立本地提交清单**（基于 `dev/iteration-1@c895778b`，零推送、零容器/索引改动）：
   1. `2b735498` · `fix(prompt): preserve unitless table values verbatim in structured citation prompt`（2 文件，+74）：[lightrag_service.py](src/industrial_rag/lightrag_service.py)、[test_phase10b3j_structured_runtime.py](tests/test_phase10b3j_structured_runtime.py)——在 `_structured_citation_system_prompt` 中明确要求无单位表值逐字保留原始写法，禁止自行补写或换算未出现的单位；离线回放验证自行补写单位的历史输出仍被拒收、原样保留无单位值的新输出通过。
   2. `0b115b8d` · `fix(chunker): anchor child chunks strictly to physical pages`（5 文件，+726/-22）：[structured_chunker.py](src/industrial_rag/structured_chunker.py)、[parse_service.py](src/industrial_rag/services/parse_service.py)、[incremental_update_service.py](src/industrial_rag/services/incremental_update_service.py)、[test_phase12b3a_r1_hydration.py](tests/test_phase12b3a_r1_hydration.py)、[test_structured_chunker.py](tests/test_structured_chunker.py)——`build_parent_child_chunks` 新增 `_split_blocks_by_physical_page`，保留跨页 `ParentChunk` 上下文的同时使已知页码的 `ChildChunk` 严格保持单物理页（`page_start == page_end == page_num`），未知页保持 `(None, None)` 不发明页码。
-- **生效范围说明**：`S020` 页码锚定修复**从新切块（新构建/重解析的 generation）开始生效**，存量已冻结的旧 generation 仍继续使用原有不可变快照，零停机、无混代风险。
+- **生效范围说明**：`S020` 页码锚定修复仅对实际重新切出的子块生效，`reindex` 继承的旧块沿用原页码，生产切换和回滚耗时待实测。
 - **双重验收结果**：
   - **独立第三方复核（Codex）**：独立复跑 **65 项定向测试**全部通过；用主仓当前代码重新切分两份真实 PDF，均未产生跨物理页子块，`2196` 手册填料环与水封环两段证据均精确落于物理第 **29** 页；全仓 `ruff check`、`git diff --check` 与生产源码禁用词扫描均通过。
   - **主仓全量离线回归（Antigravity）**：`ruff check src tests` → **All checks passed!**；`git diff --check` → **0 错误**；`src/industrial_rag/` 禁用词扫描 → **0 命中**；全量离线 `pytest -q --basetemp="C:\pt"`（`PYTHONPATH=src;.`）→ **1690 passed, 25 skipped, 0 failed**（`180.51s`，较基线 `c895778b` 净增阶段 1 新增 11 项用例；25 项 skipped 均为未分发受保护原始手册/历史回放产物或需显式开启的真实外部集成用例）。
-- **隔离边界与下一步**：角度候选补丁与表格接地 v3 继续保持隔离暂不合入；当前进入**阶段 2 设计评审**（普通入库与 `UpdateJob` 共用 MinerU 适配器、超时与 PyMuPDF 回退统一契约、以及 generation `strategy_hash` 冻结字段，待设计评审通过后再实施）。
+- **隔离边界与下一步**：角度候选补丁与表格接地 v3 继续保持隔离暂不合入；阶段 2 已完成设计、实施、独立复核与本地提交（`6cd78e3b`，见上节），后续在授权窗口另行开展迁移及隔离实测，暂不启动阶段 3。
 
 ## 2026-11-27 进展 · 基线收口与 C+ 规程续页回取隔离实测
 
