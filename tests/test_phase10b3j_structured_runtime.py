@@ -356,3 +356,76 @@ def test_scoped_retrieval_preserves_exclusions_and_unknown_manuals() -> None:
     comparison = retriever.search("比较 t1739cn.pdf和unknown.pdf 的联轴器对中偏差。", {})
     assert comparison.names == ("t1739cn.pdf", "unknown.pdf")
     assert {c.citation.source_file for c in comparison.decision.selected} == {"t1739cn.pdf"}
+
+
+def test_structured_prompt_preserves_unitless_table_values_verbatim() -> None:
+    """P-01 回归：系统提示词明确要求无单位表值逐字保留原写法，禁止补写或换算单位。"""
+    prompt = _packing_prompt()
+    assert (
+        "若表格或原文未标明单位，必须逐字保留原始数值写法，严禁自行补写或换算未出现的单位。"
+        in prompt
+    )
+
+
+def test_p01_saved_outputs_replay_against_unmodified_structured_validator() -> None:
+    """使用 P-01 已保存真实模型原始 JSON 与同一 S1 表块离线回放未改旧 Structured 校验。"""
+    from industrial_rag.evidence_answer_schema import EvidenceRef
+    from industrial_rag.structured_citation_output import (
+        RequirementRegistry,
+        SourceRegistry,
+        validate_structured_citation_output,
+    )
+
+    p19_table_text = (
+        "附录 A - 叶轮间隙设置\n\n"
+        "叶轮间隙\n"
+        "泵送温度 | STO | MTO/LTO | XLO/XLO-17 | LFO 和 2796 | CVO*\n"
+        "-20 至 150° F (-29-66° C) | .005 (.13) | .008 (.20) | .015 (.38) | .060 (1.52)\n"
+        "泵送温度：-20 至 150° F (-29-66° C) | STO：.005 (.13) | MTO/LTO：.008 (.20) | XLO/XLO-17：.015 (.38) | LFO 和 2796：.015 (.38) | CVO*：.060 (1.52)\n"
+        "最高 175° F (80° C) | .005 (.13) | .008 (.20) | .015 (.38) | .060 (1.52)\n"
+        "泵送温度：最高 175° F (80° C) | STO：.005 (.13) | MTO/LTO：.008 (.20) | XLO/XLO-17：.015 (.38) | LFO 和 2796：.015 (.38) | CVO*：.060 (1.52)\n"
+        "最高 200° F (93° C) | .005 (.13) | .008 (.20) | .015 (.38) | .060 (1.52)\n"
+        "泵送温度：最高 200° F (93° C) | STO：.005 (.13) | MTO/LTO：.008 (.20) | XLO/XLO-17：.015 (.38) | LFO 和 2796：.015 (.38) | CVO*：.060 (1.52)\n"
+        "* 叶轮间隙设置在叶轮背面与填料函盖之间（仅对 CVO）"
+    )
+    refs = (
+        EvidenceRef(
+            evidence_id="E1",
+            chunk_id="tbl-2196-ANSI-Manual-Chinese.pdf_19_3-p19-d764ef57af",
+            generation_id="g1",
+            document_name="2196-ANSI-Manual-Chinese.pdf",
+            citation_id=encode_source_ref(
+                Citation(
+                    "2196-ANSI-Manual-Chinese.pdf",
+                    19,
+                    "tbl-2196-ANSI-Manual-Chinese.pdf_19_3-p19-d764ef57af",
+                )
+            ),
+            context_role="primary",
+            text=p19_table_text,
+            is_child=True,
+        ),
+    )
+    src_reg = SourceRegistry.from_evidence(refs)
+    req_reg = RequirementRegistry.from_requirements(("P-01",))
+
+    baseline_raw_json = (
+        '{"status":"success","answer_points":[{"text":"在2196-ANSI-Manual-Chinese.pdf手册的叶轮间隙设置表中，'
+        '对于CVO型号，当泵送温度为最高 175° F (80° C)时，叶轮间隙为 .060 英寸 (1.52 mm)；'
+        '当泵送温度为最高 200° F (93° C)时，叶轮间隙同样为 .060 英寸 (1.52 mm)。","source_ids":["S1"]}]}'
+    )
+    generic_prompt_raw_json = (
+        '{"status":"success","answer_points":[{"text":"在2196-ANSI-Manual-Chinese.pdf的附录A叶轮间隙设置表中，'
+        'CVO型号在泵送温度最高175°F (80°C)时的叶轮间隙值为.060 (1.52)，'
+        '在泵送温度最高200°F (93°C)时的叶轮间隙值也为.060 (1.52)。","source_ids":["S1"]}],'
+        '"unresolved_requirement_ids":[]}'
+    )
+
+    rejected = validate_structured_citation_output(baseline_raw_json, src_reg, req_reg, "g1")
+    accepted = validate_structured_citation_output(generic_prompt_raw_json, src_reg, req_reg, "g1")
+
+    assert rejected.status == "insufficient_evidence"
+    assert rejected.answer_points == ()
+    assert accepted.status == "success"
+    assert len(accepted.answer_points) == 1
+    assert accepted.answer_points[0].source_ids == ("S1",)
