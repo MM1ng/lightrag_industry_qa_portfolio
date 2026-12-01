@@ -1,11 +1,11 @@
 # 项目交接
 
-更新于 2026-11-30 · 工业手册问答系统 · Antigravity
+更新于 2026-12-01 · 工业手册问答系统 · Antigravity
 
 ## 接手时先看这里
 
 - 本机仓库：`D:\基于Lightrag的工业手册问答系统\ira-iteration-1`。父目录下的其他检出各有自己的分支和改动。
-- 当前基线：`dev/iteration-1`。`2026-11-27` 已完成历史工作区按功能边界本地拆分提交（基线 `c895778b`）；`2026-11-30` 已完成**阶段 1** 两项低风险补丁及交接提交（`2b735498`、`0b115b8d`、`5889b465`），以及**阶段 2** MinerU 接入与代际策略冻结代码提交（`6cd78e3b`）和本交接提交，**均未推送远程、未运行生产迁移，容器与存量索引保持现状**。
+- 当前基线：`dev/iteration-1`。`2026-11-27` 已完成历史工作区按功能边界本地拆分提交（基线 `c895778b`）；`2026-11-30` 已完成**阶段 1** 两项低风险补丁及交接提交（`2b735498`、`0b115b8d`、`5889b465`），以及**阶段 2** MinerU 接入与代际策略冻结代码及交接提交（`6cd78e3b`、`7b6cab51`）；`2026-12-01` 已完成**空知识库首批启动**实现与审校修复提交（`e959e108`）及本交接提交，**均未推送远程、未运行生产迁移，容器与存量索引保持现状**。
 - 先读 [AGENTS.md](AGENTS.md) 和 [README.md](README.md)，再按当前任务查看相关差异。多个编码助手轮换时，由接手的助手更新本文件，同一时间只安排一个助手编辑这份工作区。
 
 ```powershell
@@ -14,6 +14,27 @@ git rev-parse --short HEAD
 git status --short --branch --untracked-files=all
 git diff HEAD --stat
 ```
+
+## 2026-12-01 进展 · 空知识库首批启动实现、审校修复与本地提交
+
+- **空知识库首批启动本地代码提交**（基于 `dev/iteration-1@7b6cab51`，零 Alembic 迁移、复用现有数据模型字段；零推送、零生产迁移、零容器/索引改动，暂不启动阶段 3）：
+  - `e959e108f2162981cb7109de7c4a76633dfee092`（短 SHA `e959e108`） · `feat(rag): bootstrap empty knowledge bases`（**16 文件**：15 个已跟踪文件修改、1 个新增测试文件 [test_stage2_empty_kb_bootstrap.py](tests/test_stage2_empty_kb_bootstrap.py)，+3385/-507）。
+- **公开 HTTP 首批启动流程**：
+  - 管理员在空库（`active_generation_id=None`）通过 `POST /documents?stage_only=true` 暂存首批多份文档（保持 `is_active=False`），并可按需删除暂存文档；
+  - 通过 `POST /generations/bootstrap` 在 KB 写租约保护下一次接单创建首批候选：即使请求省略 `candidate_config`，也冻结有效策略与完整 `document_bindings`，并将 bootstrap 标记纳入 `v2` `input_digest`（兼容历史 `None`/`v1`/`v2` 快照）；执行期以按文档 attempt 产物注册机制完成多文档解析与构建，生成首候选；
+  - `Promote` 前 `POST /query` 返回 `503`（空库不对外泄露未发布内容）；随后严格按原始 `G1` 准入与阈值执行 `POST /validate` → `POST /promote` 批量激活清单文档 → `POST /query` 返回 `200`。
+- **审校三项修复点**：
+  1. **普通 `UpdateJob` `resume_job` 与 bootstrap 共用 KB 写租约**：拿到租约后刷新作业与候选状态，在同一租约内完成竞争检查与恢复状态提交，释放租约后再进入执行；使用双独立数据库会话验证「旧普通作业 resume × 新 bootstrap」两种接单顺序，均确认被拒绝方返回 `409`，原作业状态、`retry_count`、候选关联及候选状态均保持原值，同时保留旧 bootstrap resume 用例。
+  2. **收回新增首批 `ready` 拦截范围，保留存量活跃库既有语义**：将新引入的 `ready` 候选拦截严格限定于空库首批启动路径；补测活跃库存在普通 `ready` 候选时重复上传同一 PDF 仍返回 `no_change`，并核对普通 `reindex` 与 `LifecycleTask` 路径；同时继续保留空库存在暂存批次或首批 `ready` 候选时，普通上传在 SHA-256 查重之前门禁返回 `409 knowledge_base_busy` 的原断言。
+  3. **`G1` 清单比对仅归一化顺序**：移除隐式 `str()`/`int()` 转换，严格校验原始字段键集合与字段类型（拒绝 `bool` 与浮点数版本如 `1.9`），按原值排序后精确比对并保留重复项。
+- **验收结果（纯本地离线）**：
+  - **Antigravity 定向回归**（Windows 默认临时目录，10 个测试文件）：**158 passed**；
+  - **Antigravity 全量离线回归**（`pytest -q --basetemp=C:\pt_s2b`，已清理临时目录）：**1726 passed / 25 skipped**（0 failed）；
+  - **Codex 独立复验**：**14 passed**，Ruff（`ruff check src tests`）与 `git diff --check` 通过。
+- **离线替身与仍待验证项**：
+  - 本轮离线测试使用本地替身与测试夹具：`sqlite+aiosqlite`、`_OfflineQdrant`、`_OfflineLightRAG`、`_OfflineFrozenQueryRuntime` 与 `ASGITransport`；
+  - 仍待在后续隔离联调窗口验证的真实链路：**真实 PostgreSQL、真实 Qdrant、服务重启恢复，以及在线模型链路**。
+- **当前状态**：停在本地提交边界，未推送远程、未执行生产迁移、未改动容器或存量索引，暂不启动阶段 3。
 
 ## 2026-11-30 进展 · 阶段 2 MinerU 接入与代际策略冻结验收及本地提交
 
