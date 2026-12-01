@@ -28,6 +28,14 @@ class RetrievalResultResponse(BaseModel):
     reranked_score: float | None
     used_for_answer: bool
     cited_in_answer: bool
+    dense_rank: int | None = None
+    dense_score: float | None = None
+    sparse_rank: int | None = None
+    sparse_score: float | None = None
+    rrf_rank: int | None = None
+    rrf_score: float | None = None
+    selected: bool | None = None
+    rejected_reason: str | None = None
 
 
 class SelectedEvidenceResponse(BaseModel):

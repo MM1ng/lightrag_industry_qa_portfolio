@@ -53,6 +53,8 @@ class RetrievalTraceItem:
     # intentionally omitted from to_payload() so the persisted diagnostic
     # trace does not retain document content.
     content_excerpt: str = ""
+    dense_rank: int | None = None
+    dense_score: float | None = None
     sparse_rank: int | None = None
     sparse_score: float | None = None
     rrf_rank: int | None = None
@@ -75,6 +77,8 @@ class RetrievalTraceItem:
             "reranked_score": self.reranked_score,
             "used_for_answer": self.used_for_answer,
             "cited_in_answer": self.cited_in_answer,
+            "dense_rank": self.dense_rank,
+            "dense_score": self.dense_score,
             "sparse_rank": self.sparse_rank,
             "sparse_score": self.sparse_score,
             "rrf_rank": self.rrf_rank,

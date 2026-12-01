@@ -3330,10 +3330,14 @@ class IncrementalUpdateService:
         identity = hashlib.sha256(
             "\n".join(child.chunk_id for child in children).encode("utf-8")
         ).hexdigest()[:20]
+        # Ingestion writes chunks and graph edges before candidate validation; it
+        # never runs hybrid query retrieval and must not require a runtime chunk
+        # registry even when the frozen candidate enables sparse retrieval.
+        ingest_settings = replace(settings, sparse_retrieval_enabled=False)
         service = (
-            self._lightrag_service_factory(settings)
+            self._lightrag_service_factory(ingest_settings)
             if self._lightrag_service_factory is not None
-            else LightRAGService(settings)
+            else LightRAGService(ingest_settings)
         )
         await service.initialize()
         try:

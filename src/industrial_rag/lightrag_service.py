@@ -424,13 +424,34 @@ def _extract_retrieved(evidence: dict[str, Any]) -> list[dict[str, Any]]:
                     "score": score if isinstance(score, (int, float)) else None,
                     "rank": len(out) + 1,
                     "retrieval_source": retrieval_source,
-                "section_path": tuple(str(part) for part in section_path if str(part)),
-                "content": value.get("content") if isinstance(value.get("content"), str) else "",
-                "reranked_rank": value.get("reranked_rank"),
-                "reranked_score": value.get("reranked_score"),
+                    "section_path": tuple(str(part) for part in section_path if str(part)),
+                    "content": value.get("content") if isinstance(value.get("content"), str) else "",
+                    "dense_rank": value.get("dense_rank"),
+                    "dense_score": value.get("dense_score"),
+                    "sparse_rank": value.get("sparse_rank"),
+                    "sparse_score": value.get("sparse_score"),
+                    "rrf_rank": value.get("rrf_rank"),
+                    "rrf_score": value.get("rrf_score"),
+                    "reranked_rank": value.get("reranked_rank"),
+                    "reranked_score": value.get("reranked_score"),
                 }
             )
     return out
+
+
+def _dense_candidates_for_rrf(
+    dense_payload: dict[str, Any],
+    registry: ChunkRegistry | None,
+) -> list[dict[str, Any]]:
+    """Adapt hydrated LightRAG hits into canonical RRF inputs verified against ``registry``."""
+    if registry is None:
+        return []
+    rows: list[dict[str, Any]] = []
+    for item in _extract_retrieved(dense_payload):
+        child_chunk_id = str(item.get("chunk_id") or "").strip()
+        if child_chunk_id and registry.record_for_chunk(child_chunk_id) is not None:
+            rows.append({"child_chunk_id": child_chunk_id, "score": item.get("score")})
+    return rows
 
 
 def _fused_evidence_payload(
@@ -600,6 +621,8 @@ def _build_retrieval_trace(
                 used_for_answer=identity in selected_identities,
                 cited_in_answer=identity in cited_identities,
                 content_excerpt=_bounded_content_excerpt(item.get("content") or ""),
+                dense_rank=item.get("dense_rank"),
+                dense_score=item.get("dense_score"),
                 sparse_rank=item.get("sparse_rank"),
                 sparse_score=item.get("sparse_score"),
                 rrf_rank=item.get("rrf_rank"),
@@ -984,7 +1007,7 @@ class LightRAGService:
                 dense_payload = await self._backend.aquery_data(normalized_question, options)
                 if self._chunk_registry is not None:
                     dense_payload = self._chunk_registry.hydrate_lightrag_evidence(dense_payload)
-                return _extract_retrieved(dense_payload)
+                return _dense_candidates_for_rrf(dense_payload, self._chunk_registry)
 
             fused = await HybridRetriever(
                 dense_retriever=dense_retriever,
