@@ -5,7 +5,7 @@
 ## 接手时先看这里
 
 - 本机仓库：`D:\基于Lightrag的工业手册问答系统\ira-iteration-1`。父目录下的其他检出各有自己的分支和改动。
-- 当前基线：`dev/iteration-1`。`2026-11-27` 已完成历史工作区按功能边界本地拆分提交（基线 `c895778b`）；`2026-11-30` 已完成**阶段 1** 两项低风险补丁及交接提交（`2b735498`、`0b115b8d`、`5889b465`），以及**阶段 2** MinerU 接入与代际策略冻结代码及交接提交（`6cd78e3b`、`7b6cab51`）；`2026-12-01` 已完成**空知识库首批启动**实现与审校修复提交（`e959e108`）及本交接提交，**均未推送远程、未运行生产迁移，容器与存量索引保持现状**。
+- 当前基线：`dev/iteration-1`。`2026-11-27` 已完成历史工作区按功能边界本地拆分提交（基线 `c895778b`）；`2026-11-30` 已完成**阶段 1** 两项低风险补丁及交接提交（`2b735498`、`0b115b8d`、`5889b465`），以及**阶段 2** MinerU 接入与代际策略冻结代码及交接提交（`6cd78e3b`、`7b6cab51`）；`2026-12-01` 已完成**空知识库首批启动**实现与交接提交（`e959e108`、`29a6c2b3`）及**阶段 2 稀疏检索入库/Dense-RRF 衔接修复与隔离对照收尾**代码提交（`55a3cb1f`）与本交接提交，**均未推送远程、未运行生产迁移，容器与存量索引保持现状**。
 - 先读 [AGENTS.md](AGENTS.md) 和 [README.md](README.md)，再按当前任务查看相关差异。多个编码助手轮换时，由接手的助手更新本文件，同一时间只安排一个助手编辑这份工作区。
 
 ```powershell
@@ -14,6 +14,34 @@ git rev-parse --short HEAD
 git status --short --branch --untracked-files=all
 git diff HEAD --stat
 ```
+
+## 2026-12-01 进展 · 阶段 2 稀疏检索入库/Dense-RRF 衔接修复与隔离对照收尾
+
+- **阶段 2 收尾本地代码提交**（基于 `dev/iteration-1@29a6c2b3c695a576a5c2b68871dbc330271f1e73`，零 Alembic 迁移、零推送、零生产迁移、零容器/索引改动，不启动阶段 3）：
+  - 完整 SHA：`55a3cb1ff02121f5de184d367fdd58b0930b1e85`（短 SHA `55a3cb1f`） · `fix(rag): fix candidate sparse bootstrap ingestion, dense-to-RRF bridging, and retrieval trace fields`（**5 文件**，+795/-7：[lightrag_service.py](src/industrial_rag/lightrag_service.py)、[retrieval_trace.py](src/industrial_rag/retrieval_trace.py)、[admin_diagnostics.py](src/industrial_rag/routers/admin_diagnostics.py)、[incremental_update_service.py](src/industrial_rag/services/incremental_update_service.py)、[test_stage2_bootstrap_sparse_and_trace.py](tests/test_stage2_bootstrap_sparse_and_trace.py)）。
+- **核心修复范围**：
+  1. **候选开启稀疏检索的入库初始化隔离**：[incremental_update_service.py](src/industrial_rag/services/incremental_update_service.py) `_ingest_document()` 完成代际配置校验后，仅向入库 `LightRAGService.initialize()` 传入 `replace(settings, sparse_retrieval_enabled=False)` 临时副本，保持候选冻结策略、`declared_strategy_hash`、`lexical_index.json` 与查询侧严格校验契约不变。
+  2. **Dense 到 RRF 候选衔接（关闭剩余 P1）**：[lightrag_service.py](src/industrial_rag/lightrag_service.py) 新增 `_dense_candidates_for_rrf(dense_payload, registry)`，在 `LightRAGService.query()` 的 `dense_retriever` 适配边界传递经候选代际 `ChunkRegistry.record_for_chunk(...)` 核验的规范 `child_chunk_id` 与 `score`，完整保留 RRF 公式、单次去重与对未注册子块抛出 `UnresolvedChunkIdError` 的拒绝行为。
+  3. **检索诊断 Trace 字段透传**：[retrieval_trace.py](src/industrial_rag/retrieval_trace.py)（`RetrievalTraceItem`）与 [admin_diagnostics.py](src/industrial_rag/routers/admin_diagnostics.py)（`RetrievalResultResponse`）透传 `dense_rank`、`dense_score`、`sparse_rank`、`sparse_score`、`rrf_rank`、`rrf_score`、`selected`、`rejected_reason`。
+  4. **回归测试**：新增 [test_stage2_bootstrap_sparse_and_trace.py](tests/test_stage2_bootstrap_sparse_and_trace.py)，覆盖真实 `LightRAGService.initialize()`/`query()` 下的 `sparse=true` 入库与查询、Dense-only / 双路命中去重与双路排名透传、`UnresolvedChunkIdError` 拒绝、缺失/错配 `lexical_index.json` 拒绝及 `sparse=false` Bootstrap 回归。
+- **隔离 SQLite + 真实 Qdrant 配对对照、隔离发布与重启恢复证据**（沿用已归档结果，本轮收尾未重建隔离服务）：
+  - **隔离配置与审计**：同最终本地回环模型替身（非负词袋特征哈希编码 + 严格基于检索上下文与 `evidence_id` 的回答，源码 SHA-256 `56019e936838ab877d27c8357fd3fa72b740c116d50e745593e66cb36d3612fa`）、独立 SQLite（Alembic `i3c4d5e6f7a8`）、`qdrant/qdrant:v1.13.6`、PyMuPDF、`VECTOR_BACKEND=nano` 冷启动、全局 `QA_SPARSE_RETRIEVAL_ENABLED=false`、`Settings.from_env()` 一致性校验通过；两份原 PDF、`pymupdf_v1` / `pymupdf-v1` / `0.1.0`、原批准 G1 套件 `iteration1-pump-manuals-v1`（`suite_sha256=e835c2d3e0e6bb01a5eafdc33c3396fd078daefd38be801ba372870369ae0410`）。各隔离进程审计：`dotenv_open_blocked=0`、`non_loopback_connect_blocked=0`、`non_loopback_dns_blocked=0`。
+  - **Arm A（`sparse=false` 对照组，`kb_id=5fde322ef32740e4a4a38db7693e1f82`、`generation_id=f94cedafc75f49ebae9d5ad4cee7098b`）**：冻结 `sparse=false` 且词法索引哈希匹配，`458` 子块 / `0` 跨页 / `18/18` 引用绑定，Promote 前查询 `503 INDEX_NOT_READY`，G1 `ADMITTED + PASSED (passed=true)`，正例 **`15/18`**（`P10`/`P13`/`P18` 失败），负例 **`2/2`**（`negative_unsupported_answer_rate=0.0`），`p1_dense_in_trace_summary.questions_with_dense_rank_in_initial=0/20`（纯 Dense 路径），未 Promote。
+  - **Arm B（`sparse=true` 候选组，`kb_id=95dff3e9b4b148f0bcde338823a0d779`、`generation_id=af2cb1f2a97749009fc276b55d82ea01`）**：冻结 `sparse=true` 且词法索引哈希匹配，`458` 子块 / `0` 跨页 / `18/18` 引用绑定，Promote 前查询 `503 INDEX_NOT_READY`，G1 `ADMITTED + PASSED (passed=true)`，正例 **`18/18`**（相对 Arm A 配对提升 **`15/18 → 18/18`**，`P10`/`P13`/`P18` 由失败转为通过，0 回退），负例 **`2/2`**（`negative_unsupported_answer_rate=0.0`）；全部 `20/20` 题 `initial_results` 均含 `dense_rank`（共 `260` 项；18 道正例中预期 `child_chunk_id` 在初始追踪内 `dense_rank` 14/18、`sparse_rank` 18/18、双路命中 14/18）。
+  - **隔离 Promote 与重启恢复**：仅在 Arm B 达到 `ADMITTED + PASSED + passed=true` 后执行隔离 Promote，发布后查询返回 `200`（`generation_id=af2cb1f2a97749009fc276b55d82ea01`）；以 `VECTOR_BACKEND=nano`、`QA_SPARSE_RETRIEVAL_ENABLED=false` 冷启动重启隔离 API 后，`/ready` 为 `ready`（`qdrant: n/a`），正例查询返回 `200` 仍命中同代际 `af2cb1f2a97749009fc276b55d82ea01`（`retrieval_source_set=["rrf"]`、`dense_rank_items_count=13`、`sparse_rank_items_count=13`，Top 1 同含 `dense_rank=1`/`sparse_rank=1`/`rrf_rank=1`），负例查询返回 `200`、`status="insufficient_evidence"`、`citations=[]`。隔离容器、卷、端口与 `C:\ira_boot_iso` 已清理归零。
+  - **归档证据路径**：
+    - 配对对照与清理核验总证：`C:/Users/mming/.gemini/antigravity/brain/d13e1f90-9a74-4e39-85b6-dd9ae51940cb/scratch/stage2_sqlite_qdrant_dense_rrf_paired_compare_evidence.json`
+    - G1 原始逐题输出：`.../scratch/arm_a_sparse_false_c4fa6e4cb1d045c0a040dd85f16ae393.jsonl`、`.../scratch/arm_b_sparse_true_7d4fa754ceb248629dee243c189af944.jsonl`
+    - 历史隔离 `18/18` 联调参考记录：`.../scratch/stage2_sqlite_qdrant_sparse_fix_compare_evidence.json`
+- **全量与定向测试覆盖边界（严格分列，不合并报告）**：
+  - **定向回归与静态检查**（Antigravity 与 Codex 独立复验均通过）：`pytest` 定向 7 个相关测试文件 **36 passed**；全库 Ruff（`ruff check`）与 `git diff --check` 通过。
+  - **Codex 全量离线首轮**：**`1726 passed / 25 skipped / 5 failed`**。
+  - **首轮 5 项失败拆分处置**：
+    - 其中 **3 项**以非真实配置占位值及本地连接失败模拟定向复跑后通过；
+    - 另有 **2 项**需要打开 `.env*`，受当前隔离约束（禁止读取 `.env*`）标注为**未完成验证**。
+- **验证边界与当前状态**：
+  - 隔离联调使用本地模型替身、独立 SQLite 与临时 Qdrant，模型替身通过仅证明隔离联调链路，不代表真实在线模型生成质量；真实 PostgreSQL、双会话锁语义、真实在线模型/MinerU 端到端及上述 2 项需 `.env*` 的用例仍待后续授权窗口验证。
+  - 当前停在阶段 2 本地提交边界，保持 `.env*`、存量环境与部署状态原样，**未推送远程、未启动阶段 3**。
 
 ## 2026-12-01 进展 · 空知识库首批启动实现、审校修复与本地提交
 
