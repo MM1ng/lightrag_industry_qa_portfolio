@@ -78,6 +78,20 @@ class UpdateJobRepository:
         result = await self._session.execute(statement)
         return result.scalars().first()
 
+    async def find_ready_for_kb(self, kb_id: str) -> UpdateJob | None:
+        """Return an unpromoted ready update job for a KB, if any."""
+        statement = (
+            select(UpdateJob)
+            .where(
+                UpdateJob.knowledge_base_id == kb_id,
+                UpdateJob.status == UpdateJobStatus.ready,
+            )
+            .order_by(UpdateJob.created_at.desc())
+            .limit(1)
+        )
+        result = await self._session.execute(statement)
+        return result.scalars().first()
+
     async def find_by_candidate(self, candidate_generation_id: str) -> UpdateJob | None:
         statement = select(UpdateJob).where(
             UpdateJob.candidate_generation_id == candidate_generation_id
@@ -261,23 +275,48 @@ class UpdateJobRepository:
         status: UpdateJobStatus,
         now: datetime,
     ) -> bool:
-        existing = await self.get(job_id)
-        existing_snapshot = (
-            (existing.checkpoint or {}).get("input_snapshot") if existing is not None else None
+        existing_row = await self._session.execute(
+            select(UpdateJob.checkpoint).where(
+                UpdateJob.id == job_id,
+                UpdateJob.knowledge_base_id == knowledge_base_id,
+            )
         )
+        raw_existing_checkpoint = existing_row.scalar_one_or_none()
+        existing_checkpoint = dict(raw_existing_checkpoint or {}) if raw_existing_checkpoint is not None else {}
+        existing_snapshot = existing_checkpoint.get("input_snapshot")
         supplied_snapshot = checkpoint.get("input_snapshot")
         if existing_snapshot is not None and supplied_snapshot not in (None, existing_snapshot):
             raise ValueError("input_snapshot is immutable once an UpdateJob is accepted")
-        existing_checkpoint = dict(existing.checkpoint or {}) if existing is not None else {}
         existing_reference = existing_checkpoint.get("parsed_artifact_reference")
         supplied_reference = checkpoint.get("parsed_artifact_reference")
         if existing_reference is not None and supplied_reference not in (None, existing_reference):
             raise ValueError("parsed_artifact_reference is immutable within an attempt")
+        existing_references = existing_checkpoint.get("parsed_artifact_references")
+        supplied_references = checkpoint.get("parsed_artifact_references")
+        if isinstance(existing_references, dict) and supplied_references is not None:
+            if not isinstance(supplied_references, dict):
+                raise ValueError("parsed_artifact_references must be a mapping")
+            for doc_id, ref_val in existing_references.items():
+                if (
+                    isinstance(ref_val, dict)
+                    and ref_val.get("attempt") == attempt
+                    and doc_id in supplied_references
+                    and supplied_references[doc_id] != ref_val
+                ):
+                    raise ValueError("parsed_artifact_references entry is immutable within an attempt")
         merged_checkpoint = {**existing_checkpoint, **checkpoint}
         if existing_snapshot is not None:
             merged_checkpoint["input_snapshot"] = existing_snapshot
         if existing_reference is not None:
             merged_checkpoint["parsed_artifact_reference"] = existing_reference
+        if isinstance(existing_references, dict):
+            preserved_refs = dict(supplied_references) if isinstance(supplied_references, dict) else {}
+            for doc_id, ref_val in existing_references.items():
+                if isinstance(ref_val, dict) and ref_val.get("attempt") == attempt:
+                    preserved_refs[doc_id] = ref_val
+                else:
+                    preserved_refs.setdefault(doc_id, ref_val)
+            merged_checkpoint["parsed_artifact_references"] = preserved_refs
         statement = (
             update(UpdateJob)
             .where(
@@ -327,6 +366,7 @@ class UpdateJobRepository:
         attempt: int,
         reference: ParsedArtifactReference,
         now: datetime,
+        multi_document: bool = False,
     ) -> bool:
         """Fenced, additive checkpoint registration for an attempt-owned parse."""
         if (reference.job_id, reference.knowledge_base_id, reference.attempt) != (
@@ -335,15 +375,30 @@ class UpdateJobRepository:
             attempt,
         ):
             raise ValueError("parsed artifact reference does not belong to this claim")
-        existing = await self.get_by_kb_and_id(reference.knowledge_base_id, job_id)
-        if existing is None:
+        existing_row = await self._session.execute(
+            select(UpdateJob.checkpoint).where(
+                UpdateJob.id == job_id,
+                UpdateJob.knowledge_base_id == reference.knowledge_base_id,
+            )
+        )
+        raw_existing = existing_row.first()
+        if raw_existing is None:
             return False
-        checkpoint = dict(existing.checkpoint or {})
-        prior = checkpoint.get("parsed_artifact_reference")
+        checkpoint = dict(raw_existing[0] or {})
         serialized = reference.to_checkpoint()
-        if prior is not None and prior.get("attempt") == attempt and prior != serialized:
-            raise ValueError("parsed artifact reference is immutable for an attempt")
-        checkpoint["parsed_artifact_reference"] = serialized
+        if multi_document:
+            raw_refs = checkpoint.get("parsed_artifact_references")
+            refs: dict[str, Any] = dict(raw_refs) if isinstance(raw_refs, dict) else {}
+            prior = refs.get(reference.document_id)
+            if prior is not None and prior.get("attempt") == attempt and prior != serialized:
+                raise ValueError("parsed artifact reference is immutable for an attempt")
+            refs[reference.document_id] = serialized
+            checkpoint["parsed_artifact_references"] = refs
+        else:
+            prior = checkpoint.get("parsed_artifact_reference")
+            if prior is not None and prior.get("attempt") == attempt and prior != serialized:
+                raise ValueError("parsed artifact reference is immutable for an attempt")
+            checkpoint["parsed_artifact_reference"] = serialized
         current_lease = exists(
             select(KBOperationLease.knowledge_base_id).where(
                 KBOperationLease.knowledge_base_id == reference.knowledge_base_id,

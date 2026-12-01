@@ -38,6 +38,14 @@ class VectorIndexGenerationRepository:
         result = await self._session.execute(statement)
         return result.scalars().first()
 
+    async def find_ready_for_kb(self, knowledge_base_id: str) -> VectorIndexGeneration | None:
+        statement = select(VectorIndexGeneration).where(
+            VectorIndexGeneration.knowledge_base_id == knowledge_base_id,
+            VectorIndexGeneration.status == VectorIndexGenerationStatus.ready,
+        )
+        result = await self._session.execute(statement)
+        return result.scalars().first()
+
     async def list_for_kb(self, knowledge_base_id: str) -> list[VectorIndexGeneration]:
         statement = select(VectorIndexGeneration).where(
             VectorIndexGeneration.knowledge_base_id == knowledge_base_id

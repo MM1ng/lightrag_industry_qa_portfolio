@@ -165,6 +165,8 @@ class DocumentUpdateResponse(BaseModel):
     candidate_generation: str | None = None
     metrics: dict[str, Any] | None = None
     reason: str | None = None
+    staged: bool | None = None
+    index_status: str | None = None
 
 
 class GenerationSummary(BaseModel):
@@ -195,6 +197,13 @@ class GenerationRepublishRequest(BaseModel):
     candidate_config: dict[str, Any] | None = None
 
 
+class BootstrapGenerationRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    candidate_config: dict[str, Any] | None = None
+    execute: bool = True
+    idempotency_key: str | None = None
+
+
 class GenerationRepublishResponse(BaseModel):
     status: str
     knowledge_base_id: str
@@ -204,6 +213,7 @@ class GenerationRepublishResponse(BaseModel):
     candidate_generation_id: str | None = None
     candidate_generation: str | None = None
     metrics: dict[str, Any] | None = None
+    idempotent: bool | None = None
 
 
 class GenerationValidateRequest(BaseModel):

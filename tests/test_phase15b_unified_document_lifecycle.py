@@ -450,11 +450,16 @@ async def test_document_handlers_do_not_use_legacy_publish_path(
     reparse = await handle_reparse(
         await _task_context(session, kb, document, TaskType.reparse)
     )
+    assert reparse.success is True
+    reparse_job = await UpdateJobRepository(session).get(reparse.result["update_job_id"])
+    assert reparse_job is not None
+    reparse_job.status = UpdateJobStatus.promoted
+    await session.commit()
+
     reindex = await handle_reindex(
         await _task_context(session, kb, document, TaskType.reindex)
     )
 
-    assert reparse.success is True
     assert reindex.success is True
 
 
@@ -486,11 +491,16 @@ async def test_document_handlers_no_bypass_activate_generation(
     reparse = await handle_reparse(
         await _task_context(session, kb, document, TaskType.reparse)
     )
+    assert reparse.success is True
+    reparse_job = await UpdateJobRepository(session).get(reparse.result["update_job_id"])
+    assert reparse_job is not None
+    reparse_job.status = UpdateJobStatus.promoted
+    await session.commit()
+
     reindex = await handle_reindex(
         await _task_context(session, kb, document, TaskType.reindex)
     )
 
-    assert reparse.success is True
     assert reindex.success is True
 
 

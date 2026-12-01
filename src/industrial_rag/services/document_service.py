@@ -11,13 +11,20 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from industrial_rag.config import Settings
-from industrial_rag.db.models import KBStatus, TaskType
+from industrial_rag.db.models import DocumentStatus, KBStatus, TaskType
 from industrial_rag.errors import AppError, AppErrorCode
-from industrial_rag.repositories.document_repository import DocumentRepository
+from industrial_rag.repositories.document_repository import (
+    BOOTSTRAP_STAGED_INDEX_STATUS,
+    DocumentRepository,
+)
 from industrial_rag.repositories.knowledge_base_repository import (
     KnowledgeBaseRepository,
 )
 from industrial_rag.repositories.task_repository import TaskRepository
+from industrial_rag.repositories.update_job_repository import UpdateJobRepository
+from industrial_rag.repositories.vector_index_generation_repository import (
+    VectorIndexGenerationRepository,
+)
 from industrial_rag.services.generation_config import (
     build_candidate_config_snapshot,
     declared_strategy_hash,
@@ -36,14 +43,52 @@ PDF_MAGIC = b"%PDF-"
 
 class DocumentService:
     def __init__(self, session: AsyncSession, *, settings: Settings | None = None) -> None:
+        self._session = session
         self._doc_repo = DocumentRepository(session)
         self._kb_repo = KnowledgeBaseRepository(session)
         self._task_repo = TaskRepository(session)
+        self._job_repo = UpdateJobRepository(session)
+        self._gen_repo = VectorIndexGenerationRepository(session)
         self._settings = settings
 
     # ------------------------------------------------------------------
     # Upload
     # ------------------------------------------------------------------
+
+    async def _require_legacy_write_allowed(self, kb_id: str, doc: Any | None = None) -> None:
+        if (
+            doc is not None
+            and doc.status == DocumentStatus.uploaded
+            and not doc.is_active
+            and doc.index_status == BOOTSTRAP_STAGED_INDEX_STATUS
+        ):
+            raise AppError(
+                AppErrorCode.invalid_state_transition,
+                "首批暂存文档不支持直接触发旧版文档任务",
+                status_code=409,
+            )
+        is_empty_kb = (
+            await self._gen_repo.get_active(kb_id) is None
+            and not await self._doc_repo.list_active_for_kb(kb_id)
+        )
+        if not is_empty_kb:
+            return
+        if (
+            await self._job_repo.find_active_for_kb(kb_id) is not None
+            or await self._job_repo.find_ready_for_kb(kb_id) is not None
+            or await self._gen_repo.find_ready_for_kb(kb_id) is not None
+        ):
+            raise AppError(
+                AppErrorCode.knowledge_base_busy,
+                "空知识库存在在途或待发布的首批候选任务，请先 Promote 或 Cancel",
+                status_code=409,
+            )
+        if await self._doc_repo.list_bootstrap_staged_for_kb(kb_id):
+            raise AppError(
+                AppErrorCode.knowledge_base_busy,
+                "空知识库存在首批暂存文档，请通过 stage_only 与 bootstrap/删除入口管理",
+                status_code=409,
+            )
 
     async def upload(
         self,
@@ -59,6 +104,7 @@ class DocumentService:
             raise AppError(AppErrorCode.knowledge_base_not_found, f"知识库不存在: {kb_id}")
         if kb.status in (KBStatus.deleting, KBStatus.deleted):
             raise AppError(AppErrorCode.invalid_state_transition, "知识库正在删除或已删除", status_code=409)
+        await self._require_legacy_write_allowed(kb_id)
 
         # 2. Validate file
         ext = Path(original_file_name).suffix.lower()
@@ -206,6 +252,7 @@ class DocumentService:
         candidate_config: Mapping[str, Any] | None = None,
     ) -> Any:
         doc = await self.get(kb_id, doc_id)
+        await self._require_legacy_write_allowed(kb_id, doc)
         if await self._has_active_task(doc_id):
             raise AppError(
                 AppErrorCode.task_already_running, "文档已有运行中的任务", status_code=409
@@ -229,6 +276,7 @@ class DocumentService:
         candidate_config: Mapping[str, Any] | None = None,
     ) -> Any:
         doc = await self.get(kb_id, doc_id)
+        await self._require_legacy_write_allowed(kb_id, doc)
         if await self._has_active_task(doc_id):
             raise AppError(
                 AppErrorCode.task_already_running, "文档已有运行中的任务", status_code=409
@@ -253,6 +301,7 @@ class DocumentService:
 
     async def request_delete(self, kb_id: str, doc_id: str) -> Any:
         doc = await self.get(kb_id, doc_id)
+        await self._require_legacy_write_allowed(kb_id, doc)
         if await self._has_active_task(doc_id):
             raise AppError(
                 AppErrorCode.task_already_running, "文档已有运行中的任务", status_code=409

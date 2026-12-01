@@ -10,6 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from industrial_rag.db.models import Document, DocumentStatus, KBOperationLease, UpdateJob
 
+BOOTSTRAP_STAGED_INDEX_STATUS = "bootstrap_staged"
+
 
 class DocumentRepository:
     """Async CRUD for Document rows."""
@@ -66,6 +68,15 @@ class DocumentRepository:
             Document.file_hash == file_hash,
             Document.status != DocumentStatus.deleted,
         ).order_by(Document.created_at.desc())
+        result = await self._session.execute(stmt)
+        return result.scalars().first()
+
+    async def find_by_hash_any(self, kb_id: str, file_hash: str) -> Document | None:
+        """Return any existing Document row for (kb_id, file_hash), including deleted rows."""
+        stmt = select(Document).where(
+            Document.knowledge_base_id == kb_id,
+            Document.file_hash == file_hash,
+        ).order_by(Document.is_active.desc(), Document.created_at.desc())
         result = await self._session.execute(stmt)
         return result.scalars().first()
 
@@ -170,5 +181,20 @@ class DocumentRepository:
             Document.is_active == True,  # noqa: E712
             Document.status != DocumentStatus.deleted,
         ).order_by(Document.created_at.asc())
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def list_bootstrap_staged_for_kb(self, kb_id: str) -> list[Document]:
+        """List empty-KB bootstrap-staged documents deterministically by ID."""
+        stmt = (
+            select(Document)
+            .where(
+                Document.knowledge_base_id == kb_id,
+                Document.status == DocumentStatus.uploaded,
+                Document.is_active.is_(False),
+                Document.index_status == BOOTSTRAP_STAGED_INDEX_STATUS,
+            )
+            .order_by(Document.id.asc())
+        )
         result = await self._session.execute(stmt)
         return list(result.scalars().all())

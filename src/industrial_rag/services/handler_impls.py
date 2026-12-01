@@ -7,15 +7,18 @@ CleanupService).  No stub handlers remain.
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from industrial_rag.db.models import TaskType, UpdateOperation
+from industrial_rag.db.models import DocumentStatus, TaskType, UpdateOperation
+from industrial_rag.repositories.document_repository import BOOTSTRAP_STAGED_INDEX_STATUS
 from industrial_rag.repositories.update_job_repository import UpdateJobRepository
 from industrial_rag.repositories.vector_index_generation_repository import (
     VectorIndexGenerationRepository,
 )
 from industrial_rag.services.cleanup_service import KnowledgeBaseCleanupService
 from industrial_rag.services.generation_fingerprint_service import build_generation_fingerprint
+from industrial_rag.services.kb_lease_service import KBLeaseService
 from industrial_rag.services.task_context import TaskExecutionContext, TaskExecutionResult
 from industrial_rag.services.task_handlers import register_handler
 from industrial_rag.services.update_job_snapshot import (
@@ -362,75 +365,131 @@ async def _create_update_job_from_document_task(
             error_code="knowledge_base_not_found",
             error_message=f"Knowledge base {ctx.task.knowledge_base_id} not found",
         )
-    active_generation = await VectorIndexGenerationRepository(
-        ctx.task_repo._session
-    ).get_active(knowledge_base.id)
-
-    from industrial_rag.config import Settings
-    from industrial_rag.services.generation_config import (
-        build_candidate_config_snapshot,
-        declared_strategy_hash,
-        validate_config_snapshot,
+    lease_svc = KBLeaseService(ctx.task_repo._session)
+    lease = await lease_svc.acquire(
+        knowledge_base.id,
+        owner=f"lifecycle_task:{ctx.task.id}",
+        operation=f"enqueue_{operation.value}",
+        now=datetime.now(tz=UTC),
+        ttl=timedelta(minutes=2),
     )
-
-    cfg_snapshot: dict[str, object] | None = None
-    cfg_hash: str | None = None
-    raw_frozen_snap = payload.get("strategy_config_snapshot")
-    if raw_frozen_snap is not None:
-        cfg_snapshot = validate_config_snapshot(raw_frozen_snap)
-        cfg_hash = declared_strategy_hash(cfg_snapshot)
-        recorded_hash = payload.get("declared_strategy_hash")
-        if recorded_hash is not None and recorded_hash != cfg_hash:
+    if lease is None:
+        return TaskExecutionResult(
+            success=False,
+            error_code="knowledge_base_busy",
+            error_message="知识库正在执行其他管理操作",
+        )
+    try:
+        gen_repo = VectorIndexGenerationRepository(ctx.task_repo._session)
+        if await job_repository.find_active_for_kb(knowledge_base.id) is not None:
             return TaskExecutionResult(
                 success=False,
-                error_code="invalid_strategy_snapshot",
-                error_message="Task declared_strategy_hash disagrees with strategy_config_snapshot",
+                error_code="knowledge_base_busy",
+                error_message="知识库已有进行中的增量更新任务",
             )
-    elif payload.get("candidate_config") is not None:
-        cfg_snapshot = build_candidate_config_snapshot(
-            Settings.from_env(),
-            knowledge_base,
-            candidate_override=payload["candidate_config"],
+        active_generation = await gen_repo.get_active(knowledge_base.id)
+        is_empty_kb = (
+            active_generation is None
+            and not await ctx.doc_repo.list_active_for_kb(knowledge_base.id)
         )
-        cfg_hash = declared_strategy_hash(cfg_snapshot)
+        if is_empty_kb and (
+            await job_repository.find_ready_for_kb(knowledge_base.id) is not None
+            or await gen_repo.find_ready_for_kb(knowledge_base.id) is not None
+        ):
+            return TaskExecutionResult(
+                success=False,
+                error_code="knowledge_base_busy",
+                error_message="空知识库存在待发布的首批 ready 候选 Generation，请先 Promote 或 Cancel",
+            )
+        if is_empty_kb and await ctx.doc_repo.list_bootstrap_staged_for_kb(knowledge_base.id):
+            return TaskExecutionResult(
+                success=False,
+                error_code="knowledge_base_busy",
+                error_message="空知识库存在首批暂存文档，请通过 bootstrap 入口构建首候选",
+            )
+        if (
+            document is not None
+            and document.status == DocumentStatus.uploaded
+            and not document.is_active
+            and document.index_status == BOOTSTRAP_STAGED_INDEX_STATUS
+        ):
+            return TaskExecutionResult(
+                success=False,
+                error_code="invalid_state_transition",
+                error_message="首批暂存文档不支持通过 LifecycleTask 触发单文档增量任务",
+            )
 
-    if operation is UpdateOperation.reparse:
-        assert document is not None
-        input_snapshot = build_input_snapshot(
-            operation=operation.value,
-            knowledge_base_id=knowledge_base.id,
-            base_generation=snapshot_base(active_generation),
-            configuration=snapshot_configuration(knowledge_base),
-            source=snapshot_document(document),
-            target=snapshot_document(document),
-            strategy_config_snapshot=cfg_snapshot,
+        from industrial_rag.config import Settings
+        from industrial_rag.services.generation_config import (
+            build_candidate_config_snapshot,
+            declared_strategy_hash,
+            validate_config_snapshot,
         )
-    elif operation is UpdateOperation.reindex:
-        input_snapshot = build_input_snapshot(
-            operation=operation.value,
+
+        cfg_snapshot: dict[str, object] | None = None
+        cfg_hash: str | None = None
+        raw_frozen_snap = payload.get("strategy_config_snapshot")
+        if raw_frozen_snap is not None:
+            cfg_snapshot = validate_config_snapshot(raw_frozen_snap)
+            cfg_hash = declared_strategy_hash(cfg_snapshot)
+            recorded_hash = payload.get("declared_strategy_hash")
+            if recorded_hash is not None and recorded_hash != cfg_hash:
+                return TaskExecutionResult(
+                    success=False,
+                    error_code="invalid_strategy_snapshot",
+                    error_message="Task declared_strategy_hash disagrees with strategy_config_snapshot",
+                )
+        elif payload.get("candidate_config") is not None:
+            cfg_snapshot = build_candidate_config_snapshot(
+                Settings.from_env(),
+                knowledge_base,
+                candidate_override=payload["candidate_config"],
+            )
+            cfg_hash = declared_strategy_hash(cfg_snapshot)
+
+        if operation is UpdateOperation.reparse:
+            assert document is not None
+            input_snapshot = build_input_snapshot(
+                operation=operation.value,
+                knowledge_base_id=knowledge_base.id,
+                base_generation=snapshot_base(active_generation),
+                configuration=snapshot_configuration(knowledge_base),
+                source=snapshot_document(document),
+                target=snapshot_document(document),
+                strategy_config_snapshot=cfg_snapshot,
+            )
+        elif operation is UpdateOperation.reindex:
+            input_snapshot = build_input_snapshot(
+                operation=operation.value,
+                knowledge_base_id=knowledge_base.id,
+                base_generation=snapshot_base(active_generation),
+                configuration=snapshot_configuration(knowledge_base),
+                document_bindings=[
+                    snapshot_document(active_document)
+                    for active_document in await ctx.doc_repo.list_active_for_kb(knowledge_base.id)
+                ],
+                strategy_config_snapshot=cfg_snapshot,
+            )
+        else:
+            input_snapshot = None
+        job = await job_repository.create(
             knowledge_base_id=knowledge_base.id,
-            base_generation=snapshot_base(active_generation),
-            configuration=snapshot_configuration(knowledge_base),
-            document_bindings=[
-                snapshot_document(active_document)
-                for active_document in await ctx.doc_repo.list_active_for_kb(knowledge_base.id)
-            ],
+            base_generation_id=knowledge_base.active_vector_generation_id,
+            operation=operation,
+            document_id=document_id,
+            created_by=f"lifecycle_task:{ctx.task.id}",
             strategy_config_snapshot=cfg_snapshot,
+            declared_strategy_hash=cfg_hash,
+            checkpoint={"input_snapshot": input_snapshot} if input_snapshot is not None else None,
         )
-    else:
-        input_snapshot = None
-    job = await job_repository.create(
-        knowledge_base_id=knowledge_base.id,
-        base_generation_id=knowledge_base.active_vector_generation_id,
-        operation=operation,
-        document_id=document_id,
-        created_by=f"lifecycle_task:{ctx.task.id}",
-        strategy_config_snapshot=cfg_snapshot,
-        declared_strategy_hash=cfg_hash,
-        checkpoint={"input_snapshot": input_snapshot} if input_snapshot is not None else None,
-    )
-    payload["update_job_id"] = job.id
-    await ctx.task_repo.update(ctx.task.id, payload=payload)
+        payload["update_job_id"] = job.id
+        await ctx.task_repo.update(ctx.task.id, payload=payload)
+        await ctx.task_repo._session.commit()
+    except Exception:
+        await ctx.task_repo._session.rollback()
+        raise
+    finally:
+        await lease_svc.release(lease)
     await ctx.update_progress(1.0, "update_job_created")
     return TaskExecutionResult(
         success=True,

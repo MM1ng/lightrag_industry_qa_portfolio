@@ -54,7 +54,10 @@ from industrial_rag.qdrant_graph_reader import (
     load_graph_from_qdrant,
     materialize_graphml,
 )
-from industrial_rag.repositories.document_repository import DocumentRepository
+from industrial_rag.repositories.document_repository import (
+    BOOTSTRAP_STAGED_INDEX_STATUS,
+    DocumentRepository,
+)
 from industrial_rag.repositories.knowledge_base_repository import (
     KnowledgeBaseRepository,
 )
@@ -96,6 +99,7 @@ from industrial_rag.services.update_job_snapshot import (
 )
 from industrial_rag.storage_layout import (
     document_stored_path,
+    kb_parsed_attempt_root,
     kb_parsed_attempt_staging_dir,
     kb_parsed_documents_dir,
     kb_qdrant_generation_workspace,
@@ -402,6 +406,383 @@ class IncrementalUpdateService:
         )
         return cfg_snapshot, declared_strategy_hash(cfg_snapshot)
 
+    async def _is_empty_kb_for_bootstrap(self, kb_id: str) -> bool:
+        """空知识库判定：无 active 代际且无活跃文档。"""
+        active = await self._generation_repo.get_active(kb_id)
+        if active is not None:
+            return False
+        active_docs = await self._doc_repo.list_active_for_kb(kb_id)
+        return len(active_docs) == 0
+
+    async def _require_no_competing_job_or_ready(
+        self, kb_id: str, *, exclude_job_id: str | None = None
+    ) -> None:
+        """阻止在活跃更新任务存在时写入或恢复；空库首批阶段额外保护未发布 ready 候选。"""
+        active_job = await self._job_repo.find_active_for_kb(kb_id)
+        if active_job is not None and active_job.id != exclude_job_id:
+            raise AppError(
+                AppErrorCode.knowledge_base_busy,
+                "知识库已有进行中的增量更新任务",
+                status_code=409,
+            )
+        if not await self._is_empty_kb_for_bootstrap(kb_id):
+            return
+        ready_job = await self._job_repo.find_ready_for_kb(kb_id)
+        if ready_job is not None and ready_job.id != exclude_job_id:
+            raise AppError(
+                AppErrorCode.knowledge_base_busy,
+                "知识库存在待发布的首批 ready 候选 Generation，请先 Promote 或 Cancel",
+                status_code=409,
+            )
+        ready_gen = await self._generation_repo.find_ready_for_kb(kb_id)
+        if ready_gen is not None:
+            if exclude_job_id is not None:
+                linked = await self._job_repo.find_by_candidate(ready_gen.id)
+                if linked is not None and linked.id == exclude_job_id:
+                    return
+            raise AppError(
+                AppErrorCode.knowledge_base_busy,
+                "知识库存在待发布的首批 ready 候选 Generation，请先 Promote 或 Cancel",
+                status_code=409,
+            )
+
+    async def _require_no_protected_bootstrap_or_ready(self, kb_id: str) -> None:
+        """先于查重执行的首批保护门禁：仅针对空库拦截首批 ready 候选或在途 bootstrap 作业。"""
+        if not await self._is_empty_kb_for_bootstrap(kb_id):
+            return
+        if (
+            await self._job_repo.find_ready_for_kb(kb_id) is not None
+            or await self._generation_repo.find_ready_for_kb(kb_id) is not None
+        ):
+            raise AppError(
+                AppErrorCode.knowledge_base_busy,
+                "空知识库存在待发布的首批 ready 候选 Generation，请先 Promote 或 Cancel",
+                status_code=409,
+            )
+        active_job = await self._job_repo.find_active_for_kb(kb_id)
+        if active_job is not None:
+            ckpt = active_job.checkpoint if isinstance(active_job.checkpoint, Mapping) else {}
+            input_snap = ckpt.get("input_snapshot") if isinstance(ckpt.get("input_snapshot"), Mapping) else {}
+            if ckpt.get("bootstrap") or input_snap.get("bootstrap"):
+                raise AppError(
+                    AppErrorCode.knowledge_base_busy,
+                    "知识库正在执行空库首批启动任务，请等待其完成或取消后再试",
+                    status_code=409,
+                )
+
+    async def _require_not_empty_kb_bootstrap_blocked(self, kb_id: str) -> None:
+        """空库已有暂存文档时，阻止普通上传等竞争写入口。"""
+        if await self._is_empty_kb_for_bootstrap(kb_id):
+            staged_docs = await self._doc_repo.list_bootstrap_staged_for_kb(kb_id)
+            if staged_docs:
+                raise AppError(
+                    AppErrorCode.knowledge_base_busy,
+                    "空知识库已有首批暂存文档，请通过 stage_only=true 与 POST /generations/bootstrap 启动或先删除暂存文档",
+                    status_code=409,
+                )
+
+    async def _verify_bootstrap_bindings_current(
+        self,
+        kb_id: str,
+        bindings: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]],
+    ) -> list[Any]:
+        """按冻结清单精确核验当前暂存文档集合、字段与磁盘 PDF 哈希。"""
+        if not bindings:
+            raise AppError(
+                AppErrorCode.invalid_state_transition,
+                "bootstrap 任务缺少冻结文档绑定清单",
+                status_code=409,
+            )
+        staged_docs = await self._doc_repo.list_bootstrap_staged_for_kb(kb_id)
+        bound_ids = [str(item.get("document_id") or "") for item in bindings]
+        if any(not doc_id for doc_id in bound_ids) or len(set(bound_ids)) != len(bound_ids):
+            raise AppError(
+                AppErrorCode.invalid_state_transition,
+                "bootstrap 文档绑定清单包含空 ID 或重复文档",
+                status_code=409,
+            )
+        doc_by_id = {doc.id: doc for doc in staged_docs}
+        if set(bound_ids) != set(doc_by_id):
+            raise AppError(
+                AppErrorCode.invalid_state_transition,
+                "当前暂存文档集合已相对 bootstrap 快照发生变化，请重新发起 bootstrap",
+                status_code=409,
+            )
+        ordered_docs: list[Any] = []
+        for binding in bindings:
+            doc_id = str(binding["document_id"])
+            doc = doc_by_id[doc_id]
+            if (
+                doc.status != DocumentStatus.uploaded
+                or doc.is_active
+                or doc.index_status != BOOTSTRAP_STAGED_INDEX_STATUS
+            ):
+                raise AppError(
+                    AppErrorCode.invalid_state_transition,
+                    f"暂存文档 {doc_id} 当前状态不可恢复或执行 bootstrap",
+                    status_code=409,
+                )
+            if (
+                int(doc.version) != int(binding.get("version") or -1)
+                or str(doc.file_hash) != str(binding.get("source_hash") or "")
+                or str(doc.stored_file_name) != str(binding.get("stored_file_name") or "")
+            ):
+                raise AppError(
+                    AppErrorCode.invalid_state_transition,
+                    f"暂存文档 {doc_id} 版本、文件名或内容哈希已变化，拒绝沿用旧 bootstrap 快照",
+                    status_code=409,
+                )
+            pdf_path = resolve_registered_pdf(
+                doc.file_path,
+                kb_id=kb_id,
+                stored_file_name=doc.stored_file_name,
+                file_hash=doc.file_hash,
+            )
+            if not pdf_path.is_file():
+                raise AppError(
+                    AppErrorCode.invalid_state_transition,
+                    f"暂存文档 {doc_id} 的源 PDF 文件缺失",
+                    status_code=409,
+                )
+            actual_sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
+            if actual_sha != str(binding["source_hash"]):
+                raise AppError(
+                    AppErrorCode.invalid_state_transition,
+                    f"暂存文档 {doc_id} 磁盘源 PDF 哈希与冻结绑定不符",
+                    status_code=409,
+                )
+            ordered_docs.append(doc)
+        return ordered_docs
+
+    async def stage_document(
+        self,
+        kb_id: str,
+        *,
+        original_file_name: str,
+        content: bytes,
+        logical_name: str | None = None,
+        mime_type: str = "application/pdf",
+        created_by: str = "api",
+    ) -> dict[str, Any]:
+        """空知识库首批启动：仅暂存源 PDF 与持久化文档记录，不建任务也不触发解析/索引。"""
+        await self._require_kb(kb_id)
+        content_hash, _ = self._validate_file(original_file_name, content)
+        async with self._writer_lease(
+            kb_id,
+            actor=created_by,
+            operation="stage_document",
+            ttl=timedelta(minutes=2),
+            max_attempts=3,
+        ):
+            kb = await self._require_kb(kb_id)
+            if not await self._is_empty_kb_for_bootstrap(kb_id):
+                raise AppError(
+                    AppErrorCode.invalid_state_transition,
+                    "知识库已存在生效代际或活跃文档，不能使用 stage_only 暂存模式",
+                    status_code=409,
+                )
+            await self._require_no_competing_job_or_ready(kb_id)
+            existing = await self._doc_repo.find_by_hash_any(kb_id, content_hash)
+            if (
+                existing is not None
+                and existing.status == DocumentStatus.uploaded
+                and not existing.is_active
+                and existing.index_status == BOOTSTRAP_STAGED_INDEX_STATUS
+            ):
+                return {
+                    "status": "no_change",
+                    "document_id": existing.id,
+                    "knowledge_base_id": kb_id,
+                    "operation": "stage",
+                    "job_id": None,
+                    "staged": True,
+                    "index_status": existing.index_status,
+                    "reason": "same content sha256 already staged for bootstrap",
+                }
+            safe_stem = re.sub(r"[^a-zA-Z0-9._-]", "_", Path(original_file_name).stem)
+            stored_name = f"{safe_stem}_{content_hash[:8]}.pdf"
+            stored_path = document_stored_path(kb_id, stored_name)
+            stored_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = stored_path.with_suffix(".tmp")
+            tmp_path.write_bytes(content)
+            tmp_path.replace(stored_path)
+
+            if existing is not None:
+                # 复用历史上已删除/失败的同哈希 is_active=False 记录，避免 uq_kb_active_hash 唯一键冲突
+                doc = await self._doc_repo.update(
+                    existing.id,
+                    original_file_name=original_file_name,
+                    logical_name=logical_name or original_file_name,
+                    source_type=mime_type or "application/pdf",
+                    stored_file_name=stored_name,
+                    file_path=str(stored_path),
+                    file_hash=content_hash,
+                    file_size=len(content),
+                    mime_type=mime_type or "application/pdf",
+                    parser_name=kb.parser_name,
+                    parser_version=kb.parser_version,
+                    chunking_strategy=kb.chunking_strategy,
+                    chunking_version=kb.chunking_version,
+                    version=int(existing.version) + 1,
+                    status=DocumentStatus.uploaded,
+                    is_active=False,
+                    parse_status="pending",
+                    index_status=BOOTSTRAP_STAGED_INDEX_STATUS,
+                    page_count=None,
+                    parent_chunk_count=0,
+                    child_chunk_count=0,
+                    last_error=None,
+                    deleted_at=None,
+                    indexed_at=None,
+                )
+            else:
+                doc = await self._doc_repo.create(
+                    knowledge_base_id=kb_id,
+                    original_file_name=original_file_name,
+                    logical_name=logical_name or original_file_name,
+                    source_type=mime_type or "application/pdf",
+                    stored_file_name=stored_name,
+                    file_path=str(stored_path),
+                    file_hash=content_hash,
+                    file_size=len(content),
+                    mime_type=mime_type or "application/pdf",
+                    parser_name=kb.parser_name,
+                    parser_version=kb.parser_version,
+                    chunking_strategy=kb.chunking_strategy,
+                    chunking_version=kb.chunking_version,
+                    status=DocumentStatus.uploaded,
+                    is_active=False,
+                    parse_status="pending",
+                    index_status=BOOTSTRAP_STAGED_INDEX_STATUS,
+                )
+            assert doc is not None
+            await self._session.commit()
+            return {
+                "status": "staged",
+                "document_id": doc.id,
+                "knowledge_base_id": kb_id,
+                "operation": "stage",
+                "job_id": None,
+                "staged": True,
+                "index_status": BOOTSTRAP_STAGED_INDEX_STATUS,
+            }
+
+    async def bootstrap_kb(
+        self,
+        kb_id: str,
+        *,
+        candidate_config: Mapping[str, Any] | None = None,
+        execute: bool = True,
+        idempotency_key: str | None = None,
+        request_id: str | None = None,
+        trace_id: str | None = None,
+        created_by: str = "api",
+    ) -> dict[str, Any]:
+        """将空知识库已暂存的首批文档一次冻结并构建为首个候选 Generation。"""
+        await self._require_kb(kb_id)
+        job_id: str | None = None
+        async with self._writer_lease(
+            kb_id,
+            actor=created_by,
+            operation="enqueue_bootstrap",
+            ttl=timedelta(minutes=2),
+            max_attempts=3,
+        ):
+            kb = await self._require_kb(kb_id)
+            if idempotency_key:
+                for prior in await self._job_repo.list_by_kb(kb_id, limit=50):
+                    if (
+                        prior.status != UpdateJobStatus.cancelled
+                        and isinstance(prior.checkpoint, Mapping)
+                        and prior.checkpoint.get("idempotency_key") == idempotency_key
+                    ):
+                        summary = self._job_summary(prior)
+                        summary["idempotent"] = True
+                        return summary
+            if not await self._is_empty_kb_for_bootstrap(kb_id):
+                raise AppError(
+                    AppErrorCode.invalid_state_transition,
+                    "知识库已有生效代际或活跃文档，请使用普通增量或 reindex 入口",
+                    status_code=409,
+                )
+            await self._require_no_competing_job_or_ready(kb_id)
+            staged_docs = await self._doc_repo.list_bootstrap_staged_for_kb(kb_id)
+            if not staged_docs:
+                raise AppError(
+                    AppErrorCode.invalid_state_transition,
+                    "空知识库尚未暂存任何文档，请先使用 stage_only=true 上传首批文档",
+                    status_code=409,
+                )
+            bindings: list[dict[str, Any]] = []
+            for doc in staged_docs:
+                pdf_path = resolve_registered_pdf(
+                    doc.file_path,
+                    kb_id=kb_id,
+                    stored_file_name=doc.stored_file_name,
+                    file_hash=doc.file_hash,
+                )
+                if not pdf_path.is_file():
+                    raise AppError(
+                        AppErrorCode.invalid_state_transition,
+                        f"暂存文档 {doc.id} 的源 PDF 文件缺失，无法启动构建",
+                        status_code=409,
+                    )
+                if hashlib.sha256(pdf_path.read_bytes()).hexdigest() != doc.file_hash:
+                    raise AppError(
+                        AppErrorCode.invalid_state_transition,
+                        f"暂存文档 {doc.id} 源 PDF 哈希校验失败，无法启动构建",
+                        status_code=409,
+                    )
+                bindings.append(self._snapshot_document(doc))
+
+            # 即使省略 candidate_config，也强制冻结有效策略与完整 document_bindings
+            cfg_snapshot, cfg_hash = self._derive_candidate_job_config(
+                kb, candidate_config=candidate_config, require_snapshot=True
+            )
+            input_snapshot = build_input_snapshot(
+                operation="reindex",
+                knowledge_base_id=kb_id,
+                base_generation=None,
+                configuration=self._snapshot_configuration(kb),
+                document_bindings=bindings,
+                strategy_config_snapshot=cfg_snapshot,
+                bootstrap=True,
+            )
+            checkpoint: dict[str, Any] = {
+                "stage": "pending",
+                "input_snapshot": input_snapshot,
+                "bootstrap": True,
+            }
+            if idempotency_key:
+                checkpoint["idempotency_key"] = idempotency_key
+            job = await self._job_repo.create(
+                knowledge_base_id=kb_id,
+                base_generation_id=None,
+                operation=UpdateOperation.reindex,
+                document_id=None,
+                status=UpdateJobStatus.pending,
+                request_id=request_id,
+                trace_id=trace_id,
+                created_by=created_by,
+                strategy_config_snapshot=cfg_snapshot,
+                declared_strategy_hash=cfg_hash,
+                checkpoint=checkpoint,
+            )
+            await self._session.commit()
+            job_id = job.id
+        if not execute:
+            return {
+                "status": "pending",
+                "operation": "bootstrap",
+                "job_id": job_id,
+                "knowledge_base_id": kb_id,
+            }
+        built = await self._execute_persisted_job(kb_id, job_id, actor=created_by)
+        return {
+            **built,
+            "operation": "bootstrap",
+        }
+
     async def add_document(
         self,
         kb_id: str,
@@ -416,92 +797,102 @@ class IncrementalUpdateService:
         trace_id: str | None = None,
         created_by: str = "api",
     ) -> dict[str, Any]:
-        kb = await self._require_kb(kb_id)
+        await self._require_kb(kb_id)
         content_hash, _ = self._validate_file(original_file_name, content)
-        existing = await self._doc_repo.find_by_hash(kb_id, content_hash)
-        if existing is not None:
-            return {
-                "status": "no_change",
-                "document_id": existing.id,
-                "knowledge_base_id": kb_id,
-                "reason": "same content sha256 already present in the knowledge base",
-            }
-        if await self._job_repo.find_active_for_kb(kb_id) is not None:
-            raise AppError(
-                AppErrorCode.knowledge_base_busy,
-                "知识库已有进行中的增量更新任务",
-                status_code=409,
+        job_id: str | None = None
+        doc_id: str | None = None
+        async with self._writer_lease(
+            kb_id,
+            actor=created_by,
+            operation="enqueue_add_document",
+            ttl=timedelta(minutes=2),
+            max_attempts=3,
+        ):
+            kb = await self._require_kb(kb_id)
+            # 先于 SHA-256 查重执行空库暂存批次、在途 bootstrap 与 ready 候选门禁
+            await self._require_no_protected_bootstrap_or_ready(kb_id)
+            await self._require_not_empty_kb_bootstrap_blocked(kb_id)
+            existing = await self._doc_repo.find_by_hash(kb_id, content_hash)
+            if existing is not None:
+                return {
+                    "status": "no_change",
+                    "document_id": existing.id,
+                    "knowledge_base_id": kb_id,
+                    "reason": "same content sha256 already present in the knowledge base",
+                }
+            await self._require_no_competing_job_or_ready(kb_id)
+
+            cfg_snapshot, cfg_hash = self._derive_candidate_job_config(
+                kb, candidate_config=candidate_config
             )
+            doc_parser_name = (
+                "mineru_online"
+                if (cfg_snapshot and cfg_snapshot["parse"]["parser_pipeline"] == "mineru_structured_v1")
+                else kb.parser_name
+            )
+            safe_stem = re.sub(r"[^a-zA-Z0-9._-]", "_", Path(original_file_name).stem)
+            stored_name = f"{safe_stem}_{content_hash[:8]}.pdf"
+            stored_path = document_stored_path(kb_id, stored_name)
+            doc = await self._doc_repo.create(
+                knowledge_base_id=kb_id,
+                original_file_name=original_file_name,
+                logical_name=logical_name or original_file_name,
+                source_type=mime_type or "application/pdf",
+                stored_file_name=stored_name,
+                file_path=str(stored_path),
+                file_hash=content_hash,
+                file_size=len(content),
+                mime_type=mime_type or "application/pdf",
+                parser_name=doc_parser_name,
+                parser_version=kb.parser_version,
+                chunking_strategy=(
+                    cfg_snapshot["chunking"]["chunking_strategy"]
+                    if cfg_snapshot is not None
+                    else kb.chunking_strategy
+                ),
+                chunking_version=(
+                    cfg_snapshot["chunking"]["chunking_version"]
+                    if cfg_snapshot is not None
+                    else kb.chunking_version
+                ),
+                status=DocumentStatus.uploaded,
+            )
+            stored_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = stored_path.with_suffix(".tmp")
+            tmp_path.write_bytes(content)
+            tmp_path.replace(stored_path)
 
-        cfg_snapshot, cfg_hash = self._derive_candidate_job_config(
-            kb, candidate_config=candidate_config
-        )
-        doc_parser_name = (
-            "mineru_online"
-            if (cfg_snapshot and cfg_snapshot["parse"]["parser_pipeline"] == "mineru_structured_v1")
-            else kb.parser_name
-        )
-        safe_stem = re.sub(r"[^a-zA-Z0-9._-]", "_", Path(original_file_name).stem)
-        stored_name = f"{safe_stem}_{content_hash[:8]}.pdf"
-        stored_path = document_stored_path(kb_id, stored_name)
-        doc = await self._doc_repo.create(
-            knowledge_base_id=kb_id,
-            original_file_name=original_file_name,
-            logical_name=logical_name or original_file_name,
-            source_type=mime_type or "application/pdf",
-            stored_file_name=stored_name,
-            file_path=str(stored_path),
-            file_hash=content_hash,
-            file_size=len(content),
-            mime_type=mime_type or "application/pdf",
-            parser_name=doc_parser_name,
-            parser_version=kb.parser_version,
-            chunking_strategy=(
-                cfg_snapshot["chunking"]["chunking_strategy"]
-                if cfg_snapshot is not None
-                else kb.chunking_strategy
-            ),
-            chunking_version=(
-                cfg_snapshot["chunking"]["chunking_version"]
-                if cfg_snapshot is not None
-                else kb.chunking_version
-            ),
-            status=DocumentStatus.uploaded,
-        )
-        stored_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = stored_path.with_suffix(".tmp")
-        tmp_path.write_bytes(content)
-        tmp_path.replace(stored_path)
-
-        base = await self._generation_repo.get_active(kb_id)
-        job = await self._job_repo.create(
-            knowledge_base_id=kb_id,
-            base_generation_id=base.id if base else None,
-            operation=UpdateOperation.add,
-            document_id=doc.id,
-            old_content_sha256=None,
-            new_content_sha256=content_hash,
-            status=UpdateJobStatus.pending,
-            request_id=request_id,
-            trace_id=trace_id,
-            created_by=created_by,
-            strategy_config_snapshot=cfg_snapshot,
-            declared_strategy_hash=cfg_hash,
-            checkpoint={
-                "input_snapshot": build_input_snapshot(
-                    operation="add",
-                    knowledge_base_id=kb_id,
-                    base_generation=self._snapshot_base(base),
-                    configuration=self._snapshot_configuration(kb),
-                    source=self._snapshot_document(doc),
-                    strategy_config_snapshot=cfg_snapshot,
-                )
-            },
-        )
-        await self._session.commit()
+            base = await self._generation_repo.get_active(kb_id)
+            job = await self._job_repo.create(
+                knowledge_base_id=kb_id,
+                base_generation_id=base.id if base else None,
+                operation=UpdateOperation.add,
+                document_id=doc.id,
+                old_content_sha256=None,
+                new_content_sha256=content_hash,
+                status=UpdateJobStatus.pending,
+                request_id=request_id,
+                trace_id=trace_id,
+                created_by=created_by,
+                strategy_config_snapshot=cfg_snapshot,
+                declared_strategy_hash=cfg_hash,
+                checkpoint={
+                    "input_snapshot": build_input_snapshot(
+                        operation="add",
+                        knowledge_base_id=kb_id,
+                        base_generation=self._snapshot_base(base),
+                        configuration=self._snapshot_configuration(kb),
+                        source=self._snapshot_document(doc),
+                        strategy_config_snapshot=cfg_snapshot,
+                    )
+                },
+            )
+            await self._session.commit()
+            job_id = job.id
+            doc_id = doc.id
         if not execute:
-            return {"status": "pending", "job_id": job.id, "document_id": doc.id, "knowledge_base_id": kb_id}
-        return await self._execute_persisted_job(kb_id, job.id)
+            return {"status": "pending", "job_id": job_id, "document_id": doc_id, "knowledge_base_id": kb_id}
+        return await self._execute_persisted_job(kb_id, job_id, actor=created_by)
 
     async def replace_document(
         self,
@@ -517,101 +908,121 @@ class IncrementalUpdateService:
         trace_id: str | None = None,
         created_by: str = "api",
     ) -> dict[str, Any]:
-        kb = await self._require_kb(kb_id)
-        original = await self._doc_repo.get_by_kb_and_id(kb_id, doc_id)
-        if original is None:
-            raise AppError(AppErrorCode.document_not_found, f"文档不存在: {doc_id}")
-        old_doc = await self._resolve_active_version(kb_id, original)
-        content_hash, _ = self._validate_file(
-            original_file_name or old_doc.original_file_name, content
-        )
-        if content_hash == old_doc.file_hash:
-            return {
-                "status": "no_change",
-                "document_id": doc_id,
-                "knowledge_base_id": kb_id,
-                "reason": "new content sha256 equals current document sha256",
-            }
-        if await self._job_repo.find_active_for_kb(kb_id) is not None:
-            raise AppError(
-                AppErrorCode.knowledge_base_busy,
-                "知识库已有进行中的增量更新任务",
-                status_code=409,
-            )
-
-        cfg_snapshot, cfg_hash = self._derive_candidate_job_config(
-            kb, candidate_config=candidate_config
-        )
-        file_name = original_file_name or old_doc.original_file_name
-        safe_stem = re.sub(r"[^a-zA-Z0-9._-]", "_", Path(file_name).stem)
-        stored_name = f"{safe_stem}_{content_hash[:8]}.pdf"
-        stored_path = document_stored_path(kb_id, stored_name)
-        new_doc = await self._doc_repo.create(
-            knowledge_base_id=kb_id,
-            original_file_name=file_name,
-            logical_name=old_doc.logical_name or old_doc.original_file_name,
-            source_type=mime_type or old_doc.source_type or "application/pdf",
-            stored_file_name=stored_name,
-            file_path=str(stored_path),
-            file_hash=content_hash,
-            file_size=len(content),
-            mime_type=mime_type or "application/pdf",
-            parser_name=(
-                "mineru_online"
-                if (cfg_snapshot and cfg_snapshot["parse"]["parser_pipeline"] == "mineru_structured_v1")
-                else kb.parser_name
-            ),
-            parser_version=kb.parser_version,
-            chunking_strategy=(
-                cfg_snapshot["chunking"]["chunking_strategy"]
-                if cfg_snapshot is not None
-                else kb.chunking_strategy
-            ),
-            chunking_version=(
-                cfg_snapshot["chunking"]["chunking_version"]
-                if cfg_snapshot is not None
-                else kb.chunking_version
-            ),
-            version=old_doc.version + 1,
-            status=DocumentStatus.uploaded,
-        )
-        stored_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = stored_path.with_suffix(".tmp")
-        tmp_path.write_bytes(content)
-        tmp_path.replace(stored_path)
-
-        base = await self._generation_repo.get_active(kb_id)
-        job = await self._job_repo.create(
-            knowledge_base_id=kb_id,
-            base_generation_id=base.id if base else None,
-            operation=UpdateOperation.replace,
-            document_id=new_doc.id,
-            old_content_sha256=old_doc.file_hash,
-            new_content_sha256=content_hash,
-            status=UpdateJobStatus.pending,
-            request_id=request_id,
-            trace_id=trace_id,
-            created_by=created_by,
-            strategy_config_snapshot=cfg_snapshot,
-            declared_strategy_hash=cfg_hash,
-            metrics={"replaced_document_id": old_doc.id},
-            checkpoint={
-                "input_snapshot": build_input_snapshot(
-                    operation="replace",
-                    knowledge_base_id=kb_id,
-                    base_generation=self._snapshot_base(base),
-                    configuration=self._snapshot_configuration(kb),
-                    source=self._snapshot_document(new_doc),
-                    target=self._snapshot_document(old_doc),
-                    replacement=self._snapshot_document(new_doc),
-                    strategy_config_snapshot=cfg_snapshot,
+        await self._require_kb(kb_id)
+        job_id: str | None = None
+        new_doc_id: str | None = None
+        old_doc_obj: Any = None
+        async with self._writer_lease(
+            kb_id,
+            actor=created_by,
+            operation="enqueue_replace_document",
+            ttl=timedelta(minutes=2),
+            max_attempts=3,
+        ):
+            kb = await self._require_kb(kb_id)
+            original = await self._doc_repo.get_by_kb_and_id(kb_id, doc_id)
+            if original is None:
+                raise AppError(AppErrorCode.document_not_found, f"文档不存在: {doc_id}")
+            await self._require_no_competing_job_or_ready(kb_id)
+            await self._require_not_empty_kb_bootstrap_blocked(kb_id)
+            if (
+                original.status == DocumentStatus.uploaded
+                and not original.is_active
+                and original.index_status == BOOTSTRAP_STAGED_INDEX_STATUS
+            ):
+                raise AppError(
+                    AppErrorCode.invalid_state_transition,
+                    "暂存文档不支持直接 replace，请先删除后重新使用 stage_only=true 上传",
+                    status_code=409,
                 )
-            },
-        )
-        await self._session.commit()
+            old_doc = await self._resolve_active_version(kb_id, original)
+            content_hash, _ = self._validate_file(
+                original_file_name or old_doc.original_file_name, content
+            )
+            if content_hash == old_doc.file_hash:
+                return {
+                    "status": "no_change",
+                    "document_id": doc_id,
+                    "knowledge_base_id": kb_id,
+                    "reason": "new content sha256 equals current document sha256",
+                }
+
+            cfg_snapshot, cfg_hash = self._derive_candidate_job_config(
+                kb, candidate_config=candidate_config
+            )
+            file_name = original_file_name or old_doc.original_file_name
+            safe_stem = re.sub(r"[^a-zA-Z0-9._-]", "_", Path(file_name).stem)
+            stored_name = f"{safe_stem}_{content_hash[:8]}.pdf"
+            stored_path = document_stored_path(kb_id, stored_name)
+            new_doc = await self._doc_repo.create(
+                knowledge_base_id=kb_id,
+                original_file_name=file_name,
+                logical_name=old_doc.logical_name or old_doc.original_file_name,
+                source_type=mime_type or old_doc.source_type or "application/pdf",
+                stored_file_name=stored_name,
+                file_path=str(stored_path),
+                file_hash=content_hash,
+                file_size=len(content),
+                mime_type=mime_type or "application/pdf",
+                parser_name=(
+                    "mineru_online"
+                    if (cfg_snapshot and cfg_snapshot["parse"]["parser_pipeline"] == "mineru_structured_v1")
+                    else kb.parser_name
+                ),
+                parser_version=kb.parser_version,
+                chunking_strategy=(
+                    cfg_snapshot["chunking"]["chunking_strategy"]
+                    if cfg_snapshot is not None
+                    else kb.chunking_strategy
+                ),
+                chunking_version=(
+                    cfg_snapshot["chunking"]["chunking_version"]
+                    if cfg_snapshot is not None
+                    else kb.chunking_version
+                ),
+                version=old_doc.version + 1,
+                status=DocumentStatus.uploaded,
+            )
+            stored_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = stored_path.with_suffix(".tmp")
+            tmp_path.write_bytes(content)
+            tmp_path.replace(stored_path)
+
+            base = await self._generation_repo.get_active(kb_id)
+            job = await self._job_repo.create(
+                knowledge_base_id=kb_id,
+                base_generation_id=base.id if base else None,
+                operation=UpdateOperation.replace,
+                document_id=new_doc.id,
+                old_content_sha256=old_doc.file_hash,
+                new_content_sha256=content_hash,
+                status=UpdateJobStatus.pending,
+                request_id=request_id,
+                trace_id=trace_id,
+                created_by=created_by,
+                strategy_config_snapshot=cfg_snapshot,
+                declared_strategy_hash=cfg_hash,
+                metrics={"replaced_document_id": old_doc.id},
+                checkpoint={
+                    "input_snapshot": build_input_snapshot(
+                        operation="replace",
+                        knowledge_base_id=kb_id,
+                        base_generation=self._snapshot_base(base),
+                        configuration=self._snapshot_configuration(kb),
+                        source=self._snapshot_document(new_doc),
+                        target=self._snapshot_document(old_doc),
+                        replacement=self._snapshot_document(new_doc),
+                        strategy_config_snapshot=cfg_snapshot,
+                    )
+                },
+            )
+            await self._session.commit()
+            job_id = job.id
+            new_doc_id = new_doc.id
+            old_doc_obj = old_doc
         if not execute:
-            return {"status": "pending", "job_id": job.id, "document_id": new_doc.id, "knowledge_base_id": kb_id}
-        return await self._execute_persisted_job(kb_id, job.id, old_doc=old_doc)
+            return {"status": "pending", "job_id": job_id, "document_id": new_doc_id, "knowledge_base_id": kb_id}
+        return await self._execute_persisted_job(kb_id, job_id, old_doc=old_doc_obj, actor=created_by)
 
     async def reparse_document(
         self,
@@ -625,50 +1036,58 @@ class IncrementalUpdateService:
         created_by: str = "api",
     ) -> dict[str, Any]:
         """Enqueue (and optionally execute) an isolated reparse candidate without mutating active Document metadata."""
-        kb = await self._require_kb(kb_id)
-        original = await self._doc_repo.get_by_kb_and_id(kb_id, doc_id)
-        if original is None:
-            raise AppError(AppErrorCode.document_not_found, f"文档不存在: {doc_id}")
-        doc = await self._resolve_active_version(kb_id, original)
-        if await self._job_repo.find_active_for_kb(kb_id) is not None:
-            raise AppError(
-                AppErrorCode.knowledge_base_busy,
-                "知识库已有进行中的增量更新任务",
-                status_code=409,
+        await self._require_kb(kb_id)
+        job_id: str | None = None
+        target_doc_id: str | None = None
+        async with self._writer_lease(
+            kb_id,
+            actor=created_by,
+            operation="enqueue_reparse_document",
+            ttl=timedelta(minutes=2),
+            max_attempts=3,
+        ):
+            kb = await self._require_kb(kb_id)
+            original = await self._doc_repo.get_by_kb_and_id(kb_id, doc_id)
+            if original is None:
+                raise AppError(AppErrorCode.document_not_found, f"文档不存在: {doc_id}")
+            await self._require_no_competing_job_or_ready(kb_id)
+            await self._require_not_empty_kb_bootstrap_blocked(kb_id)
+            doc = await self._resolve_active_version(kb_id, original)
+            cfg_snapshot, cfg_hash = self._derive_candidate_job_config(
+                kb, candidate_config=candidate_config
             )
-        cfg_snapshot, cfg_hash = self._derive_candidate_job_config(
-            kb, candidate_config=candidate_config
-        )
-        base = await self._generation_repo.get_active(kb_id)
-        job = await self._job_repo.create(
-            knowledge_base_id=kb_id,
-            base_generation_id=base.id if base else None,
-            operation=UpdateOperation.reparse,
-            document_id=doc.id,
-            old_content_sha256=doc.file_hash,
-            new_content_sha256=doc.file_hash,
-            status=UpdateJobStatus.pending,
-            request_id=request_id,
-            trace_id=trace_id,
-            created_by=created_by,
-            strategy_config_snapshot=cfg_snapshot,
-            declared_strategy_hash=cfg_hash,
-            checkpoint={
-                "input_snapshot": build_input_snapshot(
-                    operation="reparse",
-                    knowledge_base_id=kb_id,
-                    base_generation=self._snapshot_base(base),
-                    configuration=self._snapshot_configuration(kb),
-                    source=self._snapshot_document(doc),
-                    target=self._snapshot_document(doc),
-                    strategy_config_snapshot=cfg_snapshot,
-                )
-            },
-        )
-        await self._session.commit()
+            base = await self._generation_repo.get_active(kb_id)
+            job = await self._job_repo.create(
+                knowledge_base_id=kb_id,
+                base_generation_id=base.id if base else None,
+                operation=UpdateOperation.reparse,
+                document_id=doc.id,
+                old_content_sha256=doc.file_hash,
+                new_content_sha256=doc.file_hash,
+                status=UpdateJobStatus.pending,
+                request_id=request_id,
+                trace_id=trace_id,
+                created_by=created_by,
+                strategy_config_snapshot=cfg_snapshot,
+                declared_strategy_hash=cfg_hash,
+                checkpoint={
+                    "input_snapshot": build_input_snapshot(
+                        operation="reparse",
+                        knowledge_base_id=kb_id,
+                        base_generation=self._snapshot_base(base),
+                        configuration=self._snapshot_configuration(kb),
+                        source=self._snapshot_document(doc),
+                        target=self._snapshot_document(doc),
+                        strategy_config_snapshot=cfg_snapshot,
+                    )
+                },
+            )
+            await self._session.commit()
+            job_id = job.id
+            target_doc_id = doc.id
         if not execute:
-            return {"status": "pending", "job_id": job.id, "document_id": doc.id, "knowledge_base_id": kb_id}
-        return await self._execute_persisted_job(kb_id, job.id)
+            return {"status": "pending", "job_id": job_id, "document_id": target_doc_id, "knowledge_base_id": kb_id}
+        return await self._execute_persisted_job(kb_id, job_id, actor=created_by)
 
     async def reindex_kb(
         self,
@@ -682,114 +1101,120 @@ class IncrementalUpdateService:
         created_by: str = "api",
     ) -> dict[str, Any]:
         """Enqueue a reindex candidate (reuses active frozen chunks, or explicit archived source_generation_id)."""
-        kb = await self._require_kb(kb_id)
-        if await self._job_repo.find_active_for_kb(kb_id) is not None:
-            raise AppError(
-                AppErrorCode.knowledge_base_busy,
-                "知识库已有进行中的增量更新任务",
-                status_code=409,
-            )
-        base = await self._generation_repo.get_active(kb_id)
-        source_gen = base
-        if source_generation_id is not None:
-            source_gen = await self._generation_repo.get(source_generation_id)
-            if source_gen is None or source_gen.knowledge_base_id != kb_id:
-                raise AppError(
-                    AppErrorCode.generation_not_found,
-                    f"源 Generation 不存在: {source_generation_id}",
-                )
-            if source_gen.status not in (
-                VectorIndexGenerationStatus.archived,
-                VectorIndexGenerationStatus.active,
-            ):
-                raise AppError(
-                    AppErrorCode.generation_invalid_state,
-                    f"仅允许从已上线的 archived/active Generation 溯源重发布（当前 {source_gen.status.value}）",
-                    status_code=409,
-                )
-            self._require_frozen_generation_snapshot(source_gen)
-            bindings = [
-                {
-                    "document_id": str(doc["document_id"]),
-                    "version": int(doc["document_version"]),
-                    "source_hash": str(doc["file_hash"]),
-                    "stored_file_name": str(doc["document_name"]),
-                }
-                for doc in load_generation_manifest(
-                    resolve_generation_workspace(
-                        source_gen.workspace_path, kb_id=kb_id, generation=source_gen.generation
-                    ),
-                    expected_generation_id=source_gen.generation,
-                    expected_child_manifest_hash=source_gen.child_chunks_manifest_hash,
-                ).documents
-            ]
-        else:
-            bindings = [
-                self._snapshot_document(d)
-                for d in await self._doc_repo.list_active_for_kb(kb_id)
-            ]
-
-        if (
-            source_generation_id is not None
-            and source_gen is not None
-            and getattr(source_gen, "strategy_config_snapshot", None) is not None
+        await self._require_kb(kb_id)
+        job_id: str | None = None
+        async with self._writer_lease(
+            kb_id,
+            actor=created_by,
+            operation="enqueue_reindex_kb",
+            ttl=timedelta(minutes=2),
+            max_attempts=3,
         ):
-            from industrial_rag.services.generation_config import validate_config_snapshot
-
-            merged_snap = validate_config_snapshot(source_gen.strategy_config_snapshot)
-            if candidate_config is not None:
-                unknown = set(candidate_config.keys()) - {"config_schema_version", "parse", "chunking", "embedding", "query"}
-                if unknown:
+            kb = await self._require_kb(kb_id)
+            await self._require_no_competing_job_or_ready(kb_id)
+            await self._require_not_empty_kb_bootstrap_blocked(kb_id)
+            base = await self._generation_repo.get_active(kb_id)
+            source_gen = base
+            if source_generation_id is not None:
+                source_gen = await self._generation_repo.get(source_generation_id)
+                if source_gen is None or source_gen.knowledge_base_id != kb_id:
                     raise AppError(
-                        AppErrorCode.invalid_parameter,
-                        f"unsupported candidate_config sections: {sorted(unknown)}",
-                        status_code=400,
+                        AppErrorCode.generation_not_found,
+                        f"源 Generation 不存在: {source_generation_id}",
                     )
-                for sec in ("parse", "chunking", "embedding", "query"):
-                    if sec in candidate_config and isinstance(candidate_config[sec], Mapping):
-                        merged_snap[sec].update(candidate_config[sec])
-                merged_snap = validate_config_snapshot(merged_snap)
-            cfg_snapshot = merged_snap
-            cfg_hash = declared_strategy_hash(merged_snap)
-        else:
-            cfg_snapshot, cfg_hash = self._derive_candidate_job_config(
-                kb,
-                candidate_config=candidate_config,
-                require_snapshot=(source_generation_id is not None),
-            )
-        job = await self._job_repo.create(
-            knowledge_base_id=kb_id,
-            base_generation_id=base.id if base else None,
-            operation=UpdateOperation.reindex,
-            document_id=None,
-            status=UpdateJobStatus.pending,
-            request_id=request_id,
-            trace_id=trace_id,
-            created_by=created_by,
-            strategy_config_snapshot=cfg_snapshot,
-            declared_strategy_hash=cfg_hash,
-            checkpoint={
-                "input_snapshot": build_input_snapshot(
-                    operation="reindex",
-                    knowledge_base_id=kb_id,
-                    base_generation=self._snapshot_base(base),
-                    configuration=self._snapshot_configuration(kb),
-                    document_bindings=bindings,
-                    strategy_config_snapshot=cfg_snapshot,
-                    source_generation_id=source_generation_id,
+                if source_gen.status not in (
+                    VectorIndexGenerationStatus.archived,
+                    VectorIndexGenerationStatus.active,
+                ):
+                    raise AppError(
+                        AppErrorCode.generation_invalid_state,
+                        f"仅允许从已上线的 archived/active Generation 溯源重发布（当前 {source_gen.status.value}）",
+                        status_code=409,
+                    )
+                self._require_frozen_generation_snapshot(source_gen)
+                bindings = [
+                    {
+                        "document_id": str(doc["document_id"]),
+                        "version": int(doc["document_version"]),
+                        "source_hash": str(doc["file_hash"]),
+                        "stored_file_name": str(doc["document_name"]),
+                    }
+                    for doc in load_generation_manifest(
+                        resolve_generation_workspace(
+                            source_gen.workspace_path, kb_id=kb_id, generation=source_gen.generation
+                        ),
+                        expected_generation_id=source_gen.generation,
+                        expected_child_manifest_hash=source_gen.child_chunks_manifest_hash,
+                    ).documents
+                ]
+            else:
+                bindings = [
+                    self._snapshot_document(d)
+                    for d in await self._doc_repo.list_active_for_kb(kb_id)
+                ]
+
+            if (
+                source_generation_id is not None
+                and source_gen is not None
+                and getattr(source_gen, "strategy_config_snapshot", None) is not None
+            ):
+                from industrial_rag.services.generation_config import validate_config_snapshot
+
+                merged_snap = validate_config_snapshot(source_gen.strategy_config_snapshot)
+                if candidate_config is not None:
+                    unknown = set(candidate_config.keys()) - {"config_schema_version", "parse", "chunking", "embedding", "query"}
+                    if unknown:
+                        raise AppError(
+                            AppErrorCode.invalid_parameter,
+                            f"unsupported candidate_config sections: {sorted(unknown)}",
+                            status_code=400,
+                        )
+                    for sec in ("parse", "chunking", "embedding", "query"):
+                        if sec in candidate_config and isinstance(candidate_config[sec], Mapping):
+                            merged_snap[sec].update(candidate_config[sec])
+                    merged_snap = validate_config_snapshot(merged_snap)
+                cfg_snapshot = merged_snap
+                cfg_hash = declared_strategy_hash(merged_snap)
+            else:
+                cfg_snapshot, cfg_hash = self._derive_candidate_job_config(
+                    kb,
+                    candidate_config=candidate_config,
+                    require_snapshot=(source_generation_id is not None),
                 )
-            },
-        )
-        await self._session.commit()
+            job = await self._job_repo.create(
+                knowledge_base_id=kb_id,
+                base_generation_id=base.id if base else None,
+                operation=UpdateOperation.reindex,
+                document_id=None,
+                status=UpdateJobStatus.pending,
+                request_id=request_id,
+                trace_id=trace_id,
+                created_by=created_by,
+                strategy_config_snapshot=cfg_snapshot,
+                declared_strategy_hash=cfg_hash,
+                checkpoint={
+                    "input_snapshot": build_input_snapshot(
+                        operation="reindex",
+                        knowledge_base_id=kb_id,
+                        base_generation=self._snapshot_base(base),
+                        configuration=self._snapshot_configuration(kb),
+                        document_bindings=bindings,
+                        strategy_config_snapshot=cfg_snapshot,
+                        source_generation_id=source_generation_id,
+                    )
+                },
+            )
+            await self._session.commit()
+            job_id = job.id
         if not execute:
             return {
                 "status": "pending",
                 "operation": "reindex",
-                "job_id": job.id,
+                "job_id": job_id,
                 "knowledge_base_id": kb_id,
                 "source_generation_id": source_generation_id,
             }
-        built = await self._execute_persisted_job(kb_id, job.id)
+        built = await self._execute_persisted_job(kb_id, job_id, actor=created_by)
         return {
             **built,
             "operation": "reindex",
@@ -805,39 +1230,68 @@ class IncrementalUpdateService:
         trace_id: str | None = None,
         created_by: str = "api",
     ) -> dict[str, Any]:
-        kb = await self._require_kb(kb_id)
-        original = await self._doc_repo.get_by_kb_and_id(kb_id, doc_id)
-        if original is None:
-            raise AppError(AppErrorCode.document_not_found, f"文档不存在: {doc_id}")
-        doc = await self._resolve_active_version(kb_id, original)
-        if await self._job_repo.find_active_for_kb(kb_id) is not None:
-            raise AppError(
-                AppErrorCode.knowledge_base_busy,
-                "知识库已有进行中的增量更新任务",
-                status_code=409,
-            )
-        base = await self._generation_repo.get_active(kb_id)
-        job = await self._job_repo.create(
-            knowledge_base_id=kb_id,
-            base_generation_id=base.id if base else None,
-            operation=UpdateOperation.delete,
-            document_id=doc.id,
-            old_content_sha256=doc.file_hash,
-            new_content_sha256=None,
-            status=UpdateJobStatus.pending,
-            request_id=request_id,
-            trace_id=trace_id,
-            created_by=created_by,
-            checkpoint={
-                "input_snapshot": build_input_snapshot(
-                    operation="delete", knowledge_base_id=kb_id, base_generation=self._snapshot_base(base),
-                    configuration=self._snapshot_configuration(kb),
-                    target=self._snapshot_document(doc),
+        await self._require_kb(kb_id)
+        job_id: str | None = None
+        target_doc: Any = None
+        async with self._writer_lease(
+            kb_id,
+            actor=created_by,
+            operation="enqueue_delete_document",
+            ttl=timedelta(minutes=2),
+            max_attempts=3,
+        ):
+            kb = await self._require_kb(kb_id)
+            original = await self._doc_repo.get_by_kb_and_id(kb_id, doc_id)
+            if original is None:
+                raise AppError(AppErrorCode.document_not_found, f"文档不存在: {doc_id}")
+            await self._require_no_competing_job_or_ready(kb_id)
+            if (
+                original.status == DocumentStatus.uploaded
+                and not original.is_active
+                and original.index_status == BOOTSTRAP_STAGED_INDEX_STATUS
+                and await self._is_empty_kb_for_bootstrap(kb_id)
+            ):
+                await self._doc_repo.update(
+                    original.id,
+                    status=DocumentStatus.deleted,
+                    is_active=False,
+                    index_status="deleted",
+                    deleted_at=_utcnow(),
                 )
-            },
-        )
-        await self._session.commit()
-        return await self._execute_persisted_job(kb_id, job.id, old_doc=doc)
+                await self._session.commit()
+                return {
+                    "status": "deleted_staged",
+                    "knowledge_base_id": kb_id,
+                    "document_id": original.id,
+                    "operation": "delete",
+                    "job_id": None,
+                }
+            await self._require_not_empty_kb_bootstrap_blocked(kb_id)
+            doc = await self._resolve_active_version(kb_id, original)
+            base = await self._generation_repo.get_active(kb_id)
+            job = await self._job_repo.create(
+                knowledge_base_id=kb_id,
+                base_generation_id=base.id if base else None,
+                operation=UpdateOperation.delete,
+                document_id=doc.id,
+                old_content_sha256=doc.file_hash,
+                new_content_sha256=None,
+                status=UpdateJobStatus.pending,
+                request_id=request_id,
+                trace_id=trace_id,
+                created_by=created_by,
+                checkpoint={
+                    "input_snapshot": build_input_snapshot(
+                        operation="delete", knowledge_base_id=kb_id, base_generation=self._snapshot_base(base),
+                        configuration=self._snapshot_configuration(kb),
+                        target=self._snapshot_document(doc),
+                    )
+                },
+            )
+            await self._session.commit()
+            job_id = job.id
+            target_doc = doc
+        return await self._execute_persisted_job(kb_id, job_id, old_doc=target_doc, actor=created_by)
 
     # ------------------------------------------------------------------
     # Generations
@@ -1321,38 +1775,85 @@ class IncrementalUpdateService:
     ) -> dict[str, Any]:
         """Resume an interrupted update job (pending/building with no ready
         candidate) after a service restart."""
-        await self._require_kb(kb_id)
-        job = await self._job_repo.get_by_kb_and_id(kb_id, job_id)
-        if job is None:
+        kb = await self._require_kb(kb_id)
+        initial_job = await self._job_repo.get_by_kb_and_id(kb_id, job_id)
+        if initial_job is None:
             raise AppError(AppErrorCode.update_job_not_found, f"更新任务不存在: {job_id}")
-        if job.status in (UpdateJobStatus.ready, UpdateJobStatus.promoted):
-            return {"status": "already_complete", "job_id": job_id}
-        if job.candidate_generation_id is not None:
-            candidate = await self._generation_repo.get(job.candidate_generation_id)
+        resolved_cfg = resolve_job_config_snapshot(initial_job, self._settings, kb)
+        old_doc = None
+        async with self._writer_lease(
+            kb_id,
+            actor=actor,
+            operation="resume_bootstrap_job" if resolved_cfg.is_bootstrap else "resume_update_job",
+            ttl=timedelta(minutes=2),
+            max_attempts=3,
+        ):
+            kb = await self._require_kb(kb_id)
+            job = await self._job_repo.get_by_kb_and_id(kb_id, job_id)
+            if job is None:
+                raise AppError(AppErrorCode.update_job_not_found, f"更新任务不存在: {job_id}")
+            await self._session.refresh(job)
+            candidate = None
+            if job.candidate_generation_id is not None:
+                candidate = await self._generation_repo.get(job.candidate_generation_id)
+                if candidate is not None:
+                    await self._session.refresh(candidate)
+            if job.status in (UpdateJobStatus.ready, UpdateJobStatus.promoted):
+                return {"status": "already_complete", "job_id": job_id}
             if candidate is not None and candidate.status in (
                 VectorIndexGenerationStatus.ready,
                 VectorIndexGenerationStatus.active,
             ):
                 return {"status": "already_complete", "job_id": job_id}
-        old_doc = None
-        if job.operation == UpdateOperation.replace:
-            replaced_id = (job.metrics or {}).get("replaced_document_id")
-            if replaced_id:
-                old_doc = await self._doc_repo.get(str(replaced_id))
-        elif job.operation == UpdateOperation.delete and job.document_id:
-            old_doc = await self._doc_repo.get(job.document_id)
-        if job.candidate_generation_id is not None:
-            candidate = await self._generation_repo.get(job.candidate_generation_id)
+
+            resolved_cfg = resolve_job_config_snapshot(job, self._settings, kb)
+            if resolved_cfg.is_bootstrap:
+                if job.status == UpdateJobStatus.cancelled or job.cancel_requested_at is not None:
+                    raise AppError(
+                        AppErrorCode.invalid_state_transition,
+                        "已取消的 bootstrap 任务不能恢复，请重新发起 POST /generations/bootstrap",
+                        status_code=409,
+                    )
+                if job.status not in (
+                    UpdateJobStatus.pending,
+                    UpdateJobStatus.building,
+                    UpdateJobStatus.failed,
+                    UpdateJobStatus.recovery_required,
+                ):
+                    raise AppError(
+                        AppErrorCode.invalid_state_transition,
+                        f"bootstrap 任务当前状态为 {job.status.value}，无法恢复",
+                        status_code=409,
+                    )
+                if not await self._is_empty_kb_for_bootstrap(kb_id):
+                    raise AppError(
+                        AppErrorCode.invalid_state_transition,
+                        "知识库已有生效代际或活跃文档，无法恢复 bootstrap 任务",
+                        status_code=409,
+                    )
+                await self._require_no_competing_job_or_ready(kb_id, exclude_job_id=job.id)
+                await self._verify_bootstrap_bindings_current(
+                    kb_id, resolved_cfg.document_bindings
+                )
+            else:
+                await self._require_no_competing_job_or_ready(kb_id, exclude_job_id=job.id)
+                if job.operation == UpdateOperation.replace:
+                    replaced_id = (job.metrics or {}).get("replaced_document_id")
+                    if replaced_id:
+                        old_doc = await self._doc_repo.get(str(replaced_id))
+                elif job.operation == UpdateOperation.delete and job.document_id:
+                    old_doc = await self._doc_repo.get(job.document_id)
+
             if candidate is not None:
                 candidate.status = VectorIndexGenerationStatus.failed
                 candidate.last_error = "superseded by deterministic recovery rebuild"
-        job.retry_count += 1
-        job.status = UpdateJobStatus.recovery_required
-        job.candidate_generation_id = None
-        await self._session.commit()
+            job.retry_count += 1
+            job.status = UpdateJobStatus.recovery_required
+            job.candidate_generation_id = None
+            await self._session.commit()
         return await self._execute_persisted_job(
             kb_id,
-            job.id,
+            job_id,
             old_doc=old_doc,
             actor=actor,
         )
@@ -1380,12 +1881,10 @@ class IncrementalUpdateService:
         job.approved_by = actor or "admin:local-dev"
         job.cancel_requested_at = job.cancel_requested_at or _utcnow()
         job.finished_at = _utcnow()
-        if job.attempt > 0 and job.document_id:
-            attempt_dir = kb_parsed_attempt_staging_dir(
-                kb_id, job.id, job.attempt, job.document_id
-            )
-            if attempt_dir.exists():
-                shutil.rmtree(attempt_dir, ignore_errors=True)
+        if job.attempt > 0 and re.fullmatch(r"[a-f0-9]{8,64}", job.id):
+            attempt_root = kb_parsed_attempt_root(kb_id, job.id, job.attempt)
+            if attempt_root.exists():
+                shutil.rmtree(attempt_root, ignore_errors=True)
         if job.candidate_generation_id:
             candidate = await self._generation_repo.get(job.candidate_generation_id)
             if candidate is not None and candidate.status != VectorIndexGenerationStatus.active:
@@ -1497,6 +1996,14 @@ class IncrementalUpdateService:
                     "更新任务无法被当前 worker 领取。",
                     status_code=409,
                 )
+            raw_ckpt = claimed.checkpoint or {}
+            raw_refs = raw_ckpt.get("parsed_artifact_references")
+            parsed_refs: dict[str, ParsedArtifactReference] = {}
+            if isinstance(raw_refs, dict):
+                for ref_doc_id, raw_ref in raw_refs.items():
+                    parsed_item = ParsedArtifactReference.from_checkpoint(raw_ref)
+                    if parsed_item is not None and parsed_item.attempt == claimed.attempt:
+                        parsed_refs[str(ref_doc_id)] = parsed_item
             context = ClaimedExecutionContext(
                 job_id=claimed.id,
                 knowledge_base_id=claimed.knowledge_base_id,
@@ -1506,13 +2013,12 @@ class IncrementalUpdateService:
                 fencing_token=lease.fencing_token,
                 lease_expires_at=lease.expires_at,
                 parsed_artifact_reference=ParsedArtifactReference.from_checkpoint(
-                    (claimed.checkpoint or {}).get("parsed_artifact_reference")
+                    raw_ckpt.get("parsed_artifact_reference")
                 )
-                if (
-                    (claimed.checkpoint or {}).get("parsed_artifact_reference", {}).get("attempt")
-                    == claimed.attempt
-                )
+                if (raw_ckpt.get("parsed_artifact_reference") or {}).get("attempt")
+                == claimed.attempt
                 else None,
+                parsed_artifact_references=parsed_refs,
             )
             result = await self._run_job(kb_id, job_id, old_doc=old_doc, context=context)
             if not await KBLeaseService(self._session).is_current(lease, now=_utcnow()):
@@ -1571,12 +2077,31 @@ class IncrementalUpdateService:
             raise RuntimeError(f"Knowledge base {kb_id} not found")
         started = time.perf_counter()
         parsed_staging_dir: Path | None = None
+        attempt_root: Path | None = None
         generation = None
         job_cancel_event = (
             self._cancel_event if self._cancel_event is not None else asyncio.Event()
         )
         _ACTIVE_JOB_CANCEL_EVENTS[job_id] = job_cancel_event
         try:
+            async def _abort_check() -> None:
+                if job_cancel_event.is_set():
+                    raise MinerUCancelledError("Update job cancelled")
+                status_now, cancel_at = await self._job_repo.get_cancel_state(job_id)
+                if status_now == UpdateJobStatus.cancelled or cancel_at is not None:
+                    job_cancel_event.set()
+                    raise MinerUCancelledError("Update job cancelled in DB")
+                if context is not None:
+                    lease = LeaseHandle(
+                        kb_id=context.knowledge_base_id,
+                        owner=context.worker_id,
+                        lease_token=context.lease_token,
+                        fencing_token=context.fencing_token,
+                        expires_at=context.lease_expires_at,
+                    )
+                    if not await KBLeaseService(self._session).is_current(lease, now=_utcnow()):
+                        raise MinerULeaseLostError("Update job lease lost during parsing")
+
             init_status, init_cancel_at = await self._job_repo.get_cancel_state(job_id)
             if (
                 job_cancel_event.is_set()
@@ -1621,6 +2146,88 @@ class IncrementalUpdateService:
                     candidate_cfg_snapshot=candidate_cfg_snapshot,
                     candidate_embedding=(effective_embedding_model, effective_embedding_dim),
                 )
+
+            stats = {
+                "added_chunks": 0,
+                "reused_chunks": 0,
+                "invalidated_chunks": 0,
+            }
+            t_parse = t_embed = t_graph = 0.0
+
+            bootstrap_docs: list[Any] | None = None
+            bootstrap_fallback_dirs: dict[str, Path] = {}
+            if resolved_job_cfg.is_bootstrap:
+                if active is not None or not await self._is_empty_kb_for_bootstrap(kb_id):
+                    raise AppError(
+                        AppErrorCode.invalid_state_transition,
+                        "知识库已存在生效代际或活跃文档，拒绝继续执行 bootstrap",
+                        status_code=409,
+                    )
+                bootstrap_docs = await self._verify_bootstrap_bindings_current(
+                    kb_id, resolved_job_cfg.document_bindings
+                )
+                parse_policy, chunker_cfg = self._resolve_parse_policy_and_chunker(
+                    kb, candidate_cfg_snapshot
+                )
+                t0 = time.perf_counter()
+                attempt_num = (
+                    context.attempt
+                    if context is not None
+                    else max(1, int(getattr(job, "attempt", 0) or 1))
+                )
+                if attempt_root is None:
+                    attempt_root = kb_parsed_attempt_root(kb_id, job.id, attempt_num)
+                for bdoc in bootstrap_docs:
+                    await _abort_check()
+                    doc_staging_dir = kb_parsed_attempt_staging_dir(
+                        kb_id,
+                        context.job_id if context is not None else job_id,
+                        attempt_num,
+                        bdoc.id,
+                    )
+                    await self._parse_document_with_policy(
+                        kb,
+                        bdoc,
+                        policy=parse_policy,
+                        chunker_config=chunker_cfg,
+                        artifact_dir=doc_staging_dir,
+                        persist_document_metadata=False,
+                        cancel_event=job_cancel_event,
+                        abort_check=_abort_check,
+                    )
+                    await _abort_check()
+                    if context is not None:
+                        reference = ParsedArtifactReference(
+                            job_id=context.job_id,
+                            knowledge_base_id=context.knowledge_base_id,
+                            attempt=context.attempt,
+                            document_id=bdoc.id,
+                            artifact_path=str(doc_staging_dir),
+                            artifact_digest=_attempt_artifact_digest(doc_staging_dir),
+                        )
+                        registered = await self._job_repo.register_parsed_artifact_reference(
+                            context.job_id,
+                            worker_id=context.worker_id,
+                            lease_token=context.lease_token,
+                            fencing_token=context.fencing_token,
+                            attempt=context.attempt,
+                            reference=reference,
+                            now=_utcnow(),
+                            multi_document=True,
+                        )
+                        if not registered:
+                            raise AppError(
+                                AppErrorCode.knowledge_base_busy,
+                                "Update job ownership changed before parsed artifact registration.",
+                                status_code=409,
+                            )
+                        updated_refs = dict(context.parsed_artifact_references)
+                        updated_refs[bdoc.id] = reference
+                        context = replace(context, parsed_artifact_references=updated_refs)
+                    else:
+                        bootstrap_fallback_dirs[bdoc.id] = doc_staging_dir
+                t_parse += time.perf_counter() - t0
+
             token = f"g{secrets.token_hex(12)}"
             candidate_workspace = kb_qdrant_generation_workspace(kb_id, token)
             collections = CollectionNameResolver(
@@ -1674,13 +2281,6 @@ class IncrementalUpdateService:
             finally:
                 await ensure_client.close()
 
-            stats = {
-                "added_chunks": 0,
-                "reused_chunks": 0,
-                "invalidated_chunks": 0,
-            }
-            t_parse = t_embed = t_graph = 0.0
-
             # 1. Inherit unchanged content from the active generation.
             if active is not None and job.operation != UpdateOperation.reindex:
                 t0 = time.perf_counter()
@@ -1712,6 +2312,10 @@ class IncrementalUpdateService:
                 UpdateOperation.reparse,
             ) and doc is not None:
                 t0 = time.perf_counter()
+                attempt_root = (
+                    kb_parsed_attempt_root(kb_id, context.job_id, context.attempt)
+                    if context is not None else None
+                )
                 parsed_staging_dir = (
                     kb_parsed_attempt_staging_dir(kb_id, context.job_id, context.attempt, doc.id)
                     if context is not None else None
@@ -1719,24 +2323,6 @@ class IncrementalUpdateService:
                 parse_policy, chunker_cfg = self._resolve_parse_policy_and_chunker(
                     kb, candidate_cfg_snapshot
                 )
-
-                async def _abort_check() -> None:
-                    if job_cancel_event.is_set():
-                        raise MinerUCancelledError("Update job cancelled")
-                    status_now, cancel_at = await self._job_repo.get_cancel_state(job_id)
-                    if status_now == UpdateJobStatus.cancelled or cancel_at is not None:
-                        job_cancel_event.set()
-                        raise MinerUCancelledError("Update job cancelled in DB")
-                    if context is not None:
-                        lease = LeaseHandle(
-                            kb_id=context.knowledge_base_id,
-                            owner=context.worker_id,
-                            lease_token=context.lease_token,
-                            fencing_token=context.fencing_token,
-                            expires_at=context.lease_expires_at,
-                        )
-                        if not await KBLeaseService(self._session).is_current(lease, now=_utcnow()):
-                            raise MinerULeaseLostError("Update job lease lost during parsing")
 
                 parse_result = await self._parse_document_with_policy(
                     kb,
@@ -1815,6 +2401,11 @@ class IncrementalUpdateService:
                 parsed_artifact_reference=(
                     context.parsed_artifact_reference if context is not None else None
                 ),
+                parsed_artifact_references=(
+                    context.parsed_artifact_references if context is not None else None
+                ),
+                bootstrap_documents=bootstrap_docs,
+                bootstrap_fallback_dirs=bootstrap_fallback_dirs or None,
             )
             snapshot = freeze_generation_child_chunks(
                 candidate_workspace,
@@ -1861,6 +2452,7 @@ class IncrementalUpdateService:
                         children=[child for child in frozen_children if child.document_id == document.id],
                         embedding_model=effective_embedding_model,
                         embedding_dim=effective_embedding_dim,
+                        persist_document_metadata=not resolved_job_cfg.is_bootstrap,
                     )
                 t_embed += time.perf_counter() - t0
 
@@ -1939,10 +2531,12 @@ class IncrementalUpdateService:
                 "chunk_stats": stats,
                 "entity_relation_delta": entity_relation_delta,
             }
+            if context is not None:
+                await self._session.refresh(job)
             job.metrics = metrics
             republish_doc_ids = (
                 {doc.id for doc, _ in snapshot_pairs}
-                if source_generation is not None
+                if (source_generation is not None or resolved_job_cfg.is_bootstrap)
                 else None
             )
             job.result = {
@@ -1974,6 +2568,8 @@ class IncrementalUpdateService:
         except Exception as error:
             if parsed_staging_dir is not None and parsed_staging_dir.exists():
                 shutil.rmtree(parsed_staging_dir, ignore_errors=True)
+            if attempt_root is not None and attempt_root.exists():
+                shutil.rmtree(attempt_root, ignore_errors=True)
             db_status, db_cancel_at = await self._job_repo.get_cancel_state(job_id)
             is_cancelled = (
                 isinstance(error, MinerUCancelledError)
@@ -2340,6 +2936,9 @@ class IncrementalUpdateService:
         changed_document: Any | None,
         old_document: Any | None,
         parsed_artifact_reference: ParsedArtifactReference | None = None,
+        parsed_artifact_references: Mapping[str, ParsedArtifactReference] | None = None,
+        bootstrap_documents: list[Any] | None = None,
+        bootstrap_fallback_dirs: Mapping[str, Path] | None = None,
         source_generation: Any | None = None,
     ) -> tuple[
         list[tuple[Any, Any]],
@@ -2386,7 +2985,9 @@ class IncrementalUpdateService:
             ):
                 inherited_provenance[str(row["document_id"])] = row
 
-        if source_generation is not None and job.operation == UpdateOperation.reindex:
+        if bootstrap_documents is not None:
+            documents = list(bootstrap_documents)
+        elif source_generation is not None and job.operation == UpdateOperation.reindex:
             documents = []
             for doc_entry in inherit_evidence.manifest.documents:
                 doc_id = str(doc_entry.get("document_id") or "")
@@ -2416,7 +3017,45 @@ class IncrementalUpdateService:
         parent_pairs: list[tuple[Any, Any]] = []
         doc_provenance: dict[str, dict[str, object]] = {}
         for document in documents:
-            if changed_document is not None and document.id == changed_document.id:
+            if bootstrap_documents is not None:
+                ref = (
+                    parsed_artifact_references.get(document.id)
+                    if parsed_artifact_references is not None
+                    else None
+                )
+                if ref is not None:
+                    if (
+                        ref.knowledge_base_id != kb_id
+                        or ref.document_id != document.id
+                        or ref.job_id != job.id
+                        or ref.attempt != job.attempt
+                    ):
+                        raise RuntimeError(
+                            "Bootstrap attempt parsed artifact reference does not match candidate ownership"
+                        )
+                    parsed_dir = validate_attempt_parsed_artifact(ref)
+                elif bootstrap_fallback_dirs and document.id in bootstrap_fallback_dirs:
+                    parsed_dir = bootstrap_fallback_dirs[document.id]
+                else:
+                    raise RuntimeError(
+                        f"Bootstrap candidate missing attempt-owned parsed artifact reference for {document.id}"
+                    )
+                children = self._load_attempt_child_chunks(parsed_dir)
+                parents = self._load_attempt_parent_chunks(parsed_dir)
+                prov_path = parsed_dir / "parse_provenance.json"
+                if prov_path.is_file():
+                    prov_data = json.loads(prov_path.read_text(encoding="utf-8"))
+                    doc_provenance[document.id] = {
+                        "parser_used": prov_data.get("parser_used"),
+                        "parser_version": prov_data.get("parser_version"),
+                        "fallback_occurred": bool(prov_data.get("fallback_occurred", False)),
+                        "fallback_reason": prov_data.get("fallback_reason"),
+                        "zip_source_format": prov_data.get("zip_source_format"),
+                        "physical_page_count": prov_data.get("physical_page_count"),
+                        "parsed_page_count": prov_data.get("parsed_page_count"),
+                        "provenance_verified": True,
+                    }
+            elif changed_document is not None and document.id == changed_document.id:
                 reference = parsed_artifact_reference
                 if reference is None:
                     raise RuntimeError("Candidate build requires an attempt-owned parsed artifact reference")
@@ -2638,6 +3277,7 @@ class IncrementalUpdateService:
         children: list[Any] | None = None,
         embedding_model: str | None = None,
         embedding_dim: int | None = None,
+        persist_document_metadata: bool = True,
     ) -> int:
         from industrial_rag.citation_formatter import Citation, encode_chunk_header
         from industrial_rag.lightrag_service import LightRAGService
@@ -2795,12 +3435,13 @@ class IncrementalUpdateService:
                     "LightRAG close exceeded %.0fs after finalized storage; continuing",
                     LIGHTRAG_CLOSE_TIMEOUT_SECONDS,
                 )
-        await self._doc_repo.update(
-            doc.id,
-            index_status="done",
-            status=DocumentStatus.indexed,
-            indexed_at=_utcnow(),
-        )
+        if persist_document_metadata:
+            await self._doc_repo.update(
+                doc.id,
+                index_status="done",
+                status=DocumentStatus.indexed,
+                indexed_at=_utcnow(),
+            )
         return len(children)
 
     async def _materialise_graph_file(self, settings: Any, storage_root: Path) -> Path:
@@ -3238,19 +3879,47 @@ class IncrementalUpdateService:
             and job.operation == UpdateOperation.reindex
             and bool((job.checkpoint or {}).get("input_snapshot", {}).get("source_generation_id"))
         )
-        if gen_active_ids and source_is_republish:
+        is_bootstrap_job = (
+            job is not None
+            and job.operation == UpdateOperation.reindex
+            and bool(
+                (job.checkpoint or {}).get("input_snapshot", {}).get("bootstrap")
+                or (job.checkpoint or {}).get("bootstrap")
+            )
+        )
+        if gen_active_ids and (source_is_republish or is_bootstrap_job):
+            if is_bootstrap_job:
+                bound = (job.checkpoint or {}).get("input_snapshot", {}).get("document_bindings") or []
+                bound_ids = {str(b.get("document_id") or "") for b in bound if isinstance(b, Mapping)}
+                if bound_ids and gen_active_ids != bound_ids:
+                    raise AppError(
+                        AppErrorCode.generation_invalid_state,
+                        "bootstrap 候选代际激活清单与冻结 document_bindings 不一致",
+                        status_code=409,
+                    )
             active_ids = gen_active_ids
 
         docs = await self._doc_repo.list_by_kb(kb_id, include_deleted=True)
+        now = _utcnow()
+        # 先停用再激活，避免同一 file_hash 在 is_active=True/False 切换瞬间触犯 uq_kb_active_hash
         for doc in docs:
-            is_act = doc.id in active_ids
-            update_fields: dict[str, Any] = {
-                "is_active": is_act,
-                "status": DocumentStatus.indexed if is_act else DocumentStatus.deleted,
-            }
-            if is_act and doc.id in per_doc_meta:
-                update_fields.update(per_doc_meta[doc.id])
-            await self._doc_repo.update(doc.id, **update_fields)
+            if doc.id not in active_ids:
+                await self._doc_repo.update(
+                    doc.id,
+                    is_active=False,
+                    status=DocumentStatus.deleted,
+                )
+        for doc in docs:
+            if doc.id in active_ids:
+                update_fields: dict[str, Any] = {
+                    "is_active": True,
+                    "status": DocumentStatus.indexed,
+                    "index_status": "done",
+                    "indexed_at": doc.indexed_at or now,
+                }
+                if doc.id in per_doc_meta:
+                    update_fields.update(per_doc_meta[doc.id])
+                await self._doc_repo.update(doc.id, **update_fields)
 
     async def _sync_active_knowledge_base_metadata(
         self, kb_id: str, generation: Any, job: Any

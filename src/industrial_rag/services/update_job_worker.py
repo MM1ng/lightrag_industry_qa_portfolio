@@ -33,6 +33,13 @@ class ClaimedUpdateJob:
         )
         if parsed_reference is not None and parsed_reference.attempt != self.attempt:
             parsed_reference = None
+        parsed_references: dict[str, ParsedArtifactReference] = {}
+        raw_refs = checkpoint.get("parsed_artifact_references")
+        if isinstance(raw_refs, dict):
+            for doc_id, raw_ref in raw_refs.items():
+                parsed_item = ParsedArtifactReference.from_checkpoint(raw_ref)
+                if parsed_item is not None and parsed_item.attempt == self.attempt:
+                    parsed_references[str(doc_id)] = parsed_item
         return ClaimedExecutionContext(
             job_id=self.job_id,
             knowledge_base_id=self.knowledge_base_id,
@@ -42,6 +49,7 @@ class ClaimedUpdateJob:
             fencing_token=self.lease.fencing_token,
             lease_expires_at=self.lease.expires_at,
             parsed_artifact_reference=parsed_reference,
+            parsed_artifact_references=parsed_references,
         )
 
 

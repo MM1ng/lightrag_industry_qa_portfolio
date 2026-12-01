@@ -240,6 +240,7 @@ class ClaimedExecutionContext:
     lease_expires_at: datetime
     candidate_reference: CandidateAttemptReference | None = None
     parsed_artifact_reference: ParsedArtifactReference | None = None
+    parsed_artifact_references: dict[str, ParsedArtifactReference] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for value in (self.job_id, self.knowledge_base_id, self.worker_id, self.lease_token):
@@ -253,6 +254,20 @@ class ClaimedExecutionContext:
             or self.lease_expires_at.utcoffset() is None
         ):
             raise ValueError("lease expiry must be timezone-aware")
+        if not isinstance(self.parsed_artifact_references, dict):
+            raise ValueError("parsed_artifact_references must be a mapping")
+        for doc_id, ref in self.parsed_artifact_references.items():
+            if not isinstance(doc_id, str) or not doc_id.strip():
+                raise ValueError("parsed_artifact_references key must be a valid document_id")
+            if not isinstance(ref, ParsedArtifactReference):
+                raise ValueError("parsed_artifact_references value must be ParsedArtifactReference")
+            if (ref.job_id, ref.knowledge_base_id, ref.attempt, ref.document_id) != (
+                self.job_id,
+                self.knowledge_base_id,
+                self.attempt,
+                doc_id,
+            ):
+                raise ValueError("parsed_artifact_references entry does not match claim ownership")
         reference = self.candidate_reference
         if reference is not None and (
             not isinstance(reference, CandidateAttemptReference)

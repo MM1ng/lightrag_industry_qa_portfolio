@@ -235,6 +235,7 @@ async def upload_document(
     kb_id: str,
     file: UploadFile,
     request: Request,
+    stage_only: bool = Query(False),
     actor: AuthenticatedActor = Depends(require_admin_actor),
     session: AsyncSession = Depends(get_session),
 ) -> DocumentUpdateResponse:
@@ -242,6 +243,15 @@ async def upload_document(
         raise ValueError("文件名不能为空")
     content = await _read_upload_limited(file)
     svc = IncrementalUpdateService(session)
+    if stage_only:
+        result = await svc.stage_document(
+            kb_id,
+            original_file_name=file.filename,
+            content=content,
+            mime_type=file.content_type or "application/pdf",
+            created_by=actor.actor,
+        )
+        return DocumentUpdateResponse(**result)
     result = await svc.add_document(
         kb_id,
         original_file_name=file.filename,

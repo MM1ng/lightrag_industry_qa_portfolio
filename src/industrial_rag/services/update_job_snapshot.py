@@ -69,13 +69,18 @@ def build_input_snapshot(
     document_bindings: list[dict[str, Any]] | None = None,
     strategy_config_snapshot: Mapping[str, Any] | None = None,
     source_generation_id: str | None = None,
+    bootstrap: bool = False,
 ) -> dict[str, Any]:
     """Build a versioned immutable execution intent and its semantic digest."""
     if operation not in _REQUIRED_BY_OPERATION:
         raise ValueError(f"unsupported snapshot operation: {operation}")
     if not knowledge_base_id:
         raise ValueError("knowledge_base_id is required")
-    use_v2 = strategy_config_snapshot is not None or source_generation_id is not None
+    use_v2 = (
+        strategy_config_snapshot is not None
+        or source_generation_id is not None
+        or bootstrap
+    )
     values: dict[str, Any] = {
         "schema_version": 2 if use_v2 else 1,
         "operation": operation,
@@ -92,6 +97,8 @@ def build_input_snapshot(
             values["strategy_config_snapshot"] = dict(strategy_config_snapshot)
         if source_generation_id is not None:
             values["source_generation_id"] = source_generation_id
+        if bootstrap:
+            values["bootstrap"] = True
     for key in _REQUIRED_BY_OPERATION[operation]:
         if values[key] in (None, [], {}):
             raise ValueError(f"{key} is required for {operation} snapshot")
@@ -107,6 +114,14 @@ class ResolvedJobExecutionConfig:
     strategy_config_snapshot: dict[str, Any] | None
     declared_strategy_hash: str | None
     source_generation_id: str | None
+    is_bootstrap: bool = False
+    document_bindings: tuple[dict[str, Any], ...] = ()
+
+
+def _freeze_bindings(raw_bindings: Any) -> tuple[dict[str, Any], ...]:
+    if not isinstance(raw_bindings, list):
+        return ()
+    return tuple(dict(item) for item in raw_bindings if isinstance(item, Mapping))
 
 
 def resolve_job_config_snapshot(
@@ -133,6 +148,8 @@ def resolve_job_config_snapshot(
             strategy_config_snapshot=None,
             declared_strategy_hash=None,
             source_generation_id=None,
+            is_bootstrap=False,
+            document_bindings=(),
         )
 
     if not isinstance(input_snapshot, Mapping):
@@ -149,18 +166,28 @@ def resolve_job_config_snapshot(
         if input_snapshot.get("source_generation_id")
         else None
     )
+    bindings = _freeze_bindings(input_snapshot.get("document_bindings"))
     if schema_version == 1:
         if db_snapshot is not None or db_hash is not None:
             raise ValueError("v1 input_snapshot cannot carry derived v2 config columns")
+        if input_snapshot.get("bootstrap"):
+            raise ValueError("v1 input_snapshot cannot carry bootstrap flag")
         return ResolvedJobExecutionConfig(
             input_schema_mode="v1",
             strategy_config_snapshot=None,
             declared_strategy_hash=None,
             source_generation_id=None,
+            is_bootstrap=False,
+            document_bindings=bindings,
         )
 
     if schema_version != 2:
         raise ValueError(f"unsupported input_snapshot schema_version: {schema_version}")
+
+    raw_bootstrap = input_snapshot.get("bootstrap")
+    if raw_bootstrap is not None and not isinstance(raw_bootstrap, bool):
+        raise ValueError("checkpoint.input_snapshot.bootstrap must be a boolean")
+    is_bootstrap = bool(raw_bootstrap)
 
     raw_cfg = input_snapshot.get("strategy_config_snapshot")
     if raw_cfg is None:
@@ -171,6 +198,8 @@ def resolve_job_config_snapshot(
             strategy_config_snapshot=None,
             declared_strategy_hash=None,
             source_generation_id=source_generation_id,
+            is_bootstrap=is_bootstrap,
+            document_bindings=bindings,
         )
 
     canonical_cfg = validate_config_snapshot(raw_cfg)
@@ -187,4 +216,6 @@ def resolve_job_config_snapshot(
         strategy_config_snapshot=canonical_cfg,
         declared_strategy_hash=computed_hash,
         source_generation_id=source_generation_id,
+        is_bootstrap=is_bootstrap,
+        document_bindings=bindings,
     )

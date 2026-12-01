@@ -282,11 +282,58 @@ async def resolve_validation_policy(
         try:
             policy, manifest, approval = load_approved_suite(selected_id or "", selected_sha or "")
             declared_documents = manifest.get("documents", [])
-            if bootstrap and declared_documents != [
-                {k: d[k] for k in ("document_name", "file_hash", "document_version")}
-                for d in documents
-            ]:
-                problems.append("SUITE_CORPUS_CHANGED")
+            if not isinstance(declared_documents, list):
+                raise ValueError("manifest.documents must be a list")
+
+            def _strict_doc_entry(item: Any, *, exact_keys: bool) -> dict[str, Any] | None:
+                if not isinstance(item, dict):
+                    return None
+                required = {"document_name", "file_hash", "document_version"}
+                if exact_keys:
+                    if set(item.keys()) != required:
+                        return None
+                elif not required.issubset(item.keys()):
+                    return None
+                name = item["document_name"]
+                file_hash = item["file_hash"]
+                version = item["document_version"]
+                if (
+                    type(name) is not str
+                    or type(file_hash) is not str
+                    or type(version) is not int
+                ):
+                    return None
+                return {
+                    "document_name": name,
+                    "file_hash": file_hash,
+                    "document_version": version,
+                }
+
+            def _canonical_doc_sort_key(item: dict[str, Any]) -> tuple[str, str, int]:
+                return (
+                    item["document_name"],
+                    item["file_hash"],
+                    item["document_version"],
+                )
+
+            if bootstrap:
+                declared_entries = [_strict_doc_entry(d, exact_keys=True) for d in declared_documents]
+                candidate_entries = [_strict_doc_entry(d, exact_keys=False) for d in documents]
+                if any(entry is None for entry in declared_entries) or any(
+                    entry is None for entry in candidate_entries
+                ):
+                    problems.append("SUITE_CORPUS_CHANGED")
+                else:
+                    declared_sorted = sorted(
+                        (entry for entry in declared_entries if entry is not None),
+                        key=_canonical_doc_sort_key,
+                    )
+                    candidate_sorted = sorted(
+                        (entry for entry in candidate_entries if entry is not None),
+                        key=_canonical_doc_sort_key,
+                    )
+                    if declared_sorted != candidate_sorted:
+                        problems.append("SUITE_CORPUS_CHANGED")
             problems.extend(
                 admit_bootstrap_suite(
                     list(policy.questions),
