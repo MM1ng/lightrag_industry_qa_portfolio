@@ -52,9 +52,9 @@ from industrial_rag.structured_chunker import (
 
 logger = logging.getLogger(__name__)
 
-MAX_ZIP_MEMBERS = 2048
-MAX_ZIP_UNCOMPRESSED_BYTES = 128 * 1024 * 1024  # 128 MiB
-MAX_JSON_MEMBER_BYTES = 32 * 1024 * 1024  # 32 MiB
+MAX_ZIP_MEMBERS = 8192
+MAX_ZIP_UNCOMPRESSED_BYTES = 256 * 1024 * 1024  # 256 MiB
+MAX_JSON_MEMBER_BYTES = 64 * 1024 * 1024  # 64 MiB
 
 _LAYOUT_TYPES = frozenset({"header", "footer", "page_number"})
 _WARNING_WORDS = ("警告", "小心", "危险", "注意安全", "warning", "caution", "danger")
@@ -852,13 +852,24 @@ def parse_mineru_zip_to_chunks(
         parser_version=parser_version,
     )
     cfg = chunker_config or ChunkerConfig(strategy="mineru-structured-v1", version="1.0.0")
-    parents, children = build_parent_child_chunks(
-        blocks,
-        source_file,
-        config=cfg,
-        parser=parser_name,
-        parser_version=parser_version,
-    )
+    if cfg.strategy == "mineru-structured-rows":
+        from industrial_rag.services.mineru_row_chunker import build_mineru_row_chunks
+
+        parents, children = build_mineru_row_chunks(
+            blocks,
+            source_file,
+            config=cfg,
+            parser=parser_name,
+            parser_version=parser_version,
+        )
+    else:
+        parents, children = build_parent_child_chunks(
+            blocks,
+            source_file,
+            config=cfg,
+            parser=parser_name,
+            parser_version=parser_version,
+        )
     if not children:
         raise MinerUArchiveError(
             "MINERU_EMPTY_EXTRACTION",
@@ -1068,6 +1079,7 @@ async def _run_mineru_once(
     pdf_page_count: int,
     settings: Settings,
     tmp_work_dir: Path,
+    raw_archive_dir: Path | None = None,
     chunker_config: ChunkerConfig | None = None,
     mineru_client_factory: Callable[[MinerUClientConfig], MinerUClient] | None = None,
     cancel_event: asyncio.Event | None = None,
@@ -1113,6 +1125,12 @@ async def _run_mineru_once(
             f"MinerU did not yield an archive (elapsed_ms={elapsed_ms})",
             stage="download",
         )
+    if raw_archive_dir is not None:
+        try:
+            raw_archive_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(resp.raw_zip_path, raw_archive_dir / f"{file_hash[:16]}.zip")
+        except OSError as exc:
+            logger.warning("Failed to archive raw MinerU ZIP for %s: %s", source_file, exc)
     raw_bytes = resp.raw_zip_path.read_bytes()
     return parse_mineru_zip_to_chunks(
         raw_bytes,
@@ -1159,6 +1177,9 @@ async def parse_pdf_with_policy(
                 pdf_page_count=pdf_page_count,
                 settings=settings,
                 tmp_work_dir=mineru_tmp,
+                raw_archive_dir=(
+                    staging_dir / "mineru_raw" if settings.mineru_save_raw_response else None
+                ),
                 chunker_config=chunker_config,
                 mineru_client_factory=mineru_client_factory,
                 cancel_event=cancel_event,

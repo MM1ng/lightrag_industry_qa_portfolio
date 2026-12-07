@@ -33,8 +33,8 @@ from industrial_rag.storage_layout import document_stored_path
 
 logger = logging.getLogger(__name__)
 
-# 20 MB
-MAX_UPLOAD_SIZE = 20 * 1024 * 1024
+# 100 MB
+MAX_UPLOAD_SIZE = 100 * 1024 * 1024
 ALLOWED_EXTENSIONS = {".pdf"}
 ALLOWED_MIME = {"application/pdf"}
 

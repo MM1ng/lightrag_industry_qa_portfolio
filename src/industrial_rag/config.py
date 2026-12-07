@@ -9,6 +9,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from dotenv import load_dotenv
 
@@ -27,7 +28,8 @@ SUPPORTED_QUERY_MODES = (
 )
 INDEX_METADATA_FILENAME = "industrial_rag_index.json"
 DEFAULT_LLM_MODELS = (
-    "kimi-k2.6",
+    "deepseek-v4.1-flash-1017",
+    "qwen3.8-flash",
     "qwen3.6-plus",
     "qwen3.6-flash",
     "qwen-plus",
@@ -120,7 +122,7 @@ class Settings:
     admin_api_key: str | None = field(default=None, repr=False)
     deployment_environment: str = "local_dev"
     llm_base_url: str = DEFAULT_BAILIAN_BASE_URL
-    llm_model: str = "kimi-k2.6"
+    llm_model: str = "deepseek-v4.1-flash-1017"
     llm_fallback_models: tuple[str, ...] = ()
     model_fallback_enabled: bool = True
     llm_max_async: int = 8
@@ -166,7 +168,14 @@ class Settings:
     sparse_top_k: int = 20
     rrf_k: int = 60
     reranker_enabled: bool = False
+    reranker_mode: Literal["always", "conditional", "off"] = "always"
     reranker_timeout_seconds: float = 2.0
+    reranker_model: str = "qwen3-rerank"
+    reranker_endpoint: str | None = None
+    procedure_retrieval_enabled: bool = False
+    toc_penalty_enabled: bool = False
+    bm25_doc_prefix_enabled: bool = False
+    procedure_max_linked_pages: int = 2
     qa_request_timeout_seconds: float = 180.0
     validation_base_url: str | None = None
     validation_artifact_dir: Path = PROJECT_ROOT / "artifacts" / "validation-runs"
@@ -208,7 +217,9 @@ class Settings:
     mineru_poll_interval: float = 3.0
     mineru_max_retries: int = 3
     mineru_fallback_to_pymupdf: bool = True
-    mineru_save_raw_response: bool = False
+    mineru_save_raw_response: bool = True
+    query_rewrite_llm_enabled: bool = False
+    query_rewrite_model: str | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -235,6 +246,8 @@ class Settings:
             )
         if self.phase10b_top_k <= 0 or self.phase10b_chunk_top_k < self.phase10b_top_k:
             raise ValueError("PHASE10B_TOP_K 必须为正数且 CHUNK_TOP_K 必须不小于 TOP_K")
+        if not 1 <= self.procedure_max_linked_pages <= 5:
+            raise ValueError("QA_PROCEDURE_MAX_LINKED_PAGES 必须在 1 到 5 之间")
         if not self.llm_model.strip():
             raise ValueError("LLM_MODEL 不能为空")
         if not self.llm_fallback_models:
@@ -388,6 +401,27 @@ class Settings:
         reranker_enabled = (
             (values.get("QA_RERANKER_ENABLED") or "false").strip().lower() == "true"
         )
+        raw_reranker_mode = (values.get("QA_RERANKER_MODE") or "always").strip().lower()
+        if raw_reranker_mode not in {"always", "conditional", "off"}:
+            raise ValueError("QA_RERANKER_MODE 必须是 always、conditional 或 off")
+        reranker_mode: Literal["always", "conditional", "off"] = raw_reranker_mode  # type: ignore[assignment]
+        procedure_retrieval_enabled = (
+            (values.get("QA_PROCEDURE_RETRIEVAL_ENABLED") or "false").strip().lower() == "true"
+        )
+        toc_penalty_enabled = (
+            (values.get("QA_TOC_PENALTY_ENABLED") or "false").strip().lower() == "true"
+        )
+        bm25_doc_prefix_enabled = (
+            (values.get("QA_BM25_DOC_PREFIX_ENABLED") or "false").strip().lower() == "true"
+        )
+        try:
+            procedure_max_linked_pages = int(
+                values.get("QA_PROCEDURE_MAX_LINKED_PAGES") or "2"
+            )
+        except ValueError as error:
+            raise ValueError("QA_PROCEDURE_MAX_LINKED_PAGES 必须是整数") from error
+        if not 1 <= procedure_max_linked_pages <= 5:
+            raise ValueError("QA_PROCEDURE_MAX_LINKED_PAGES 必须在 1 到 5 之间")
         try:
             evidence_completion_max = int(values.get("QA_EVIDENCE_COMPLETION_MAX") or "2")
         except ValueError as error:
@@ -403,6 +437,10 @@ class Settings:
             reranker_timeout_seconds = float(values.get("QA_RERANKER_TIMEOUT_SECONDS") or "2.0")
         except ValueError as error:
             raise ValueError("检索 top-k、RRF k 和 reranker timeout 配置格式无效") from error
+        reranker_model = (values.get("QA_RERANKER_MODEL") or "qwen3-rerank").strip()
+        if not reranker_model:
+            raise ValueError("QA_RERANKER_MODEL 不能为空")
+        reranker_endpoint = (values.get("QA_RERANKER_ENDPOINT") or "").strip() or None
         if phase10b_top_k <= 0 or phase10b_chunk_top_k < phase10b_top_k:
             raise ValueError("PHASE10B_TOP_K 和 PHASE10B_CHUNK_TOP_K 配置无效")
         if sparse_top_k <= 0 or rrf_k < 0 or reranker_timeout_seconds <= 0:
@@ -577,7 +615,12 @@ class Settings:
         except ValueError:
             mineru_max_retries = 3
         mineru_fallback_to_pymupdf = (values.get("MINERU_FALLBACK_TO_PYMUPDF") or "true").strip().lower() != "false"
-        mineru_save_raw_response = (values.get("MINERU_SAVE_RAW_RESPONSE") or "false").strip().lower() == "true"
+        mineru_save_raw_response = (values.get("MINERU_SAVE_RAW_RESPONSE") or "true").strip().lower() != "false"
+        query_rewrite_llm_enabled = (
+            (values.get("QUERY_REWRITE_LLM_ENABLED") or "").strip().lower()
+            in {"1", "true", "yes", "on"}
+        )
+        query_rewrite_model = (values.get("QUERY_REWRITE_MODEL") or "").strip() or None
 
         return cls(
             api_key=api_key,
@@ -623,7 +666,14 @@ class Settings:
             sparse_top_k=sparse_top_k,
             rrf_k=rrf_k,
             reranker_enabled=reranker_enabled,
+            reranker_mode=reranker_mode,
             reranker_timeout_seconds=reranker_timeout_seconds,
+            reranker_model=reranker_model,
+            reranker_endpoint=reranker_endpoint,
+            procedure_retrieval_enabled=procedure_retrieval_enabled,
+            toc_penalty_enabled=toc_penalty_enabled,
+            bm25_doc_prefix_enabled=bm25_doc_prefix_enabled,
+            procedure_max_linked_pages=procedure_max_linked_pages,
             qa_request_timeout_seconds=qa_request_timeout_seconds,
             validation_base_url=validation_base_url,
             validation_artifact_dir=validation_artifact_dir.resolve(),
@@ -657,6 +707,8 @@ class Settings:
             mineru_max_retries=mineru_max_retries,
             mineru_fallback_to_pymupdf=mineru_fallback_to_pymupdf,
             mineru_save_raw_response=mineru_save_raw_response,
+            query_rewrite_llm_enabled=query_rewrite_llm_enabled,
+            query_rewrite_model=query_rewrite_model,
         )
 
     @property

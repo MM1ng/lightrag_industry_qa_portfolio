@@ -138,7 +138,7 @@ _LIGHTRAG_INSERT_ATTEMPTS = max(
     1, int(os.environ.get("LIGHTRAG_INSERT_ATTEMPTS", "3") or 3)
 )
 
-MAX_UPLOAD_SIZE = 20 * 1024 * 1024
+MAX_UPLOAD_SIZE = 100 * 1024 * 1024
 ALLOWED_EXTENSIONS = {".pdf"}
 PDF_MAGIC = b"%PDF-"
 _ATTEMPT_ARTIFACT_FILES = ("complete.json", "parent_chunks.jsonl", "child_chunks.jsonl")

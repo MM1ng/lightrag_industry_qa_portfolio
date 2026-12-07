@@ -131,7 +131,7 @@ _OUTPUT_RULES: list[tuple[str, str, re.Pattern[str], str, bool]] = [
         "P6-OUT-002",
         "system_prompt_leak",
         re.compile(
-            r"你是工业离心泵手册问答助手|=== 规则 ===|=== 输出格式 ===|INDUSTRIAL_RAG_SOURCE",
+            r"你是(?:工业(?:离心泵手册|设备与产品技术文档)问答助手|超聚变产品技术文档助手)|=== 规则 ===|=== 输出格式 ===|INDUSTRIAL_RAG_SOURCE",
             re.IGNORECASE,
         ),
         "high",

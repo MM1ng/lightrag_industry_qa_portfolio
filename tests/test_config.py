@@ -35,11 +35,13 @@ def test_service_api_key_is_none_when_blank() -> None:
     assert settings.service_api_key is None
 
 
-def test_default_model_chain_starts_with_kimi_and_uses_free_fallbacks() -> None:
-    settings = Settings.from_mapping(_valid_values())
+def test_default_model_chain_starts_with_deepseek_and_uses_fallbacks() -> None:
+    values = {k: v for k, v in _valid_values().items() if k != "LLM_MODEL"}
+    settings = Settings.from_mapping(values)
 
     assert settings.llm_models == (
-        "kimi-k2.6",
+        "deepseek-v4.1-flash-1017",
+        "qwen3.8-flash",
         "qwen3.6-plus",
         "qwen3.6-flash",
         "qwen-plus",
@@ -52,7 +54,8 @@ def test_custom_primary_model_is_allowed_and_removed_from_default_fallbacks() ->
 
     assert settings.llm_models == (
         "qwen-plus",
-        "kimi-k2.6",
+        "deepseek-v4.1-flash-1017",
+        "qwen3.8-flash",
         "qwen3.6-plus",
         "qwen3.6-flash",
         "qwen3.5-flash-2026-02-23",

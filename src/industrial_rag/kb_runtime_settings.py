@@ -8,9 +8,40 @@ from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from industrial_rag.config import INDEX_METADATA_FILENAME, Settings
 from industrial_rag.vector_collections import VectorBackend
+
+
+def _sanitize_endpoint(url: str | None) -> str:
+    raw = str(url or "").strip()
+    if not raw:
+        return "default"
+    parts = urlsplit(raw)
+    if not parts.scheme or not parts.hostname:
+        return raw.split("?", 1)[0].split("#", 1)[0]
+    host = parts.hostname.lower()
+    if parts.port is not None:
+        host = f"{host}:{parts.port}"
+    path = parts.path.rstrip("/")
+    return f"{parts.scheme.lower()}://{host}{path}"
+
+
+def serving_policy_fingerprint(settings: Settings) -> str:
+    """Compute a deterministic serving-policy fingerprint for cache isolation and trace auditing."""
+    payload = {
+        "reranker_enabled": bool(settings.reranker_enabled),
+        "reranker_mode": str(settings.reranker_mode),
+        "reranker_model": str(settings.reranker_model),
+        "reranker_endpoint": _sanitize_endpoint(settings.reranker_endpoint),
+        "reranker_timeout_seconds": float(settings.reranker_timeout_seconds),
+        "query_rewrite_llm_enabled": bool(settings.query_rewrite_llm_enabled),
+        "query_rewrite_model": str(settings.query_rewrite_model or settings.llm_model),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, ensure_ascii=True).encode("utf-8")
+    ).hexdigest()[:16]
 
 
 def _resolve_workspace(
@@ -230,12 +261,29 @@ def settings_for_generation(
             derived,
             embedding_model=resolved_emb_model,
             embedding_dim=resolved_emb_dim,
+            reranker_enabled=(
+                False if base.reranker_mode == "off" else derived.reranker_enabled
+            ),
+            reranker_mode=base.reranker_mode,
+            reranker_timeout_seconds=(
+                max(base.reranker_timeout_seconds, 5.0)
+                if base.reranker_mode == "conditional" and base.reranker_enabled
+                else base.reranker_timeout_seconds
+            ),
             enable_llm_cache=(False if disable_llm_cache else derived.enable_llm_cache),
         )
         return effective_legacy, None, False
 
     emb = resolved.snapshot["embedding"]
     qry = resolved.snapshot["query"]
+    effective_reranker_mode = base.reranker_mode
+    effective_reranker_enabled = bool(qry["reranker_enabled"])
+    effective_reranker_timeout = base.reranker_timeout_seconds
+    if effective_reranker_mode == "off":
+        effective_reranker_enabled = False
+    elif effective_reranker_mode == "conditional" and base.reranker_enabled:
+        effective_reranker_enabled = True
+        effective_reranker_timeout = max(base.reranker_timeout_seconds, 5.0)
     effective = replace(
         derived,
         embedding_model=str(emb["embedding_model"]),
@@ -251,7 +299,13 @@ def settings_for_generation(
         sparse_retrieval_enabled=bool(qry["sparse_retrieval_enabled"]),
         sparse_top_k=int(qry["sparse_top_k"]),
         rrf_k=int(qry["rrf_k"]),
-        reranker_enabled=bool(qry["reranker_enabled"]),
+        reranker_enabled=effective_reranker_enabled,
+        reranker_mode=effective_reranker_mode,
+        reranker_timeout_seconds=effective_reranker_timeout,
+        procedure_retrieval_enabled=bool(qry.get("procedure_retrieval_enabled", False)),
+        toc_penalty_enabled=bool(qry.get("toc_penalty_enabled", False)),
+        bm25_doc_prefix_enabled=bool(qry.get("bm25_doc_prefix_enabled", False)),
+        procedure_max_linked_pages=int(qry.get("procedure_max_linked_pages", 2)),
         query_normalization_enabled=bool(qry["query_normalization_enabled"]),
         answer_grounding_enabled=bool(qry["answer_grounding_enabled"]),
         evidence_selection_diversity_enabled=bool(qry["evidence_selection_diversity_enabled"]),

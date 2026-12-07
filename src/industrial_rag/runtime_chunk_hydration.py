@@ -201,6 +201,32 @@ class ChunkRegistry:
         record = self._records.get(str(chunk_id).strip())
         return dict(record) if record is not None else None
 
+    def parent_record_for_chunk(self, chunk_id: str) -> Mapping[str, Any] | None:
+        """Return shallow copy of frozen parent chunk metadata for a child chunk ID."""
+        record = self._records.get(str(chunk_id).strip())
+        if record is None:
+            return None
+        parent_id = str(record.get("parent_chunk_id") or "").strip()
+        if not parent_id:
+            return None
+        parent = self._parent_records.get(parent_id)
+        return dict(parent) if parent is not None else None
+
+    def child_records_for_parent(self, parent_chunk_id: str) -> tuple[dict[str, Any], ...]:
+        """Return shallow copies of all canonical child records belonging to a frozen parent chunk, in snapshot order."""
+        target_parent = str(parent_chunk_id or "").strip()
+        if not target_parent:
+            return ()
+        return tuple(
+            dict(record)
+            for record in self._records.values()
+            if str(record.get("parent_chunk_id") or "").strip() == target_parent
+        )
+
+    def all_records(self) -> tuple[dict[str, Any], ...]:
+        """Return shallow copies of all canonical child records in snapshot order."""
+        return tuple(dict(record) for record in self._records.values())
+
     def hydrate(
         self,
         chunk_ids: Iterable[str],

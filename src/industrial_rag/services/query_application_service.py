@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from industrial_rag.config import Settings
-from industrial_rag.conversation.query_rewriter import QueryRewriter
+from industrial_rag.conversation.query_rewriter import (
+    QueryRewriter,
+    build_openai_query_rewrite_provider,
+)
 from industrial_rag.db.models import KBStatus, VectorIndexGenerationStatus
 from industrial_rag.errors import AppError, AppErrorCode
 from industrial_rag.kb_runtime_settings import settings_for_generation
@@ -42,14 +46,33 @@ class GenerationQueryResult:
     citation_document_ids: dict[str, str]
 
 
+def _remaining_timeout_budget(
+    deadline: float,
+    total_budget: float,
+    *,
+    message: str = "问答请求超时，请稍后重试。",
+) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise AppError(
+            AppErrorCode.qa_timeout,
+            message,
+            status_code=504,
+            details={"timeout_seconds": total_budget},
+        )
+    return remaining
+
+
 async def _run_query_with_timeout(
     runtime,
     question: str,
     *,
+    retrieval_query: str | None = None,
     mode: str,
     top_k: int,
     chunk_top_k: int,
     timeout_seconds: float,
+    enable_thinking: bool | None = None,
     on_delta: Callable[[str], None] | None = None,
 ) -> QueryResult:
     """Execute one runtime query under a hard deadline.
@@ -63,17 +86,26 @@ async def _run_query_with_timeout(
         "top_k": top_k,
         "chunk_top_k": chunk_top_k,
     }
+    if retrieval_query and retrieval_query != question:
+        query_kwargs["retrieval_query"] = retrieval_query
+    if enable_thinking is not None:
+        query_kwargs["enable_thinking"] = enable_thinking
     if on_delta is not None:
         # Runtimes that predate streaming keep their original call shape.
         query_kwargs["on_delta"] = on_delta
+    sig = inspect.signature(runtime.query)
+    accepts_varkw = any(
+        param.kind is inspect.Parameter.VAR_KEYWORD
+        for param in sig.parameters.values()
+    )
+    filtered_kwargs = (
+        query_kwargs
+        if accepts_varkw
+        else {k: v for k, v in query_kwargs.items() if k in sig.parameters}
+    )
     try:
         async with asyncio.timeout(timeout_seconds):
-            try:
-                return await runtime.query(question, **query_kwargs)
-            except TypeError as error:
-                if "unexpected keyword argument" not in str(error):
-                    raise
-                return await runtime.query(question, mode=mode)
+            return await runtime.query(question, **filtered_kwargs)
     except TimeoutError as error:
         raise AppError(
             AppErrorCode.qa_timeout,
@@ -98,7 +130,9 @@ class QueryApplicationService:
         self._session = session
         self._base_settings = base_settings
         self._runtime_manager = runtime_manager
-        self._query_rewriter = query_rewriter or QueryRewriter()
+        self._query_rewriter = query_rewriter or QueryRewriter(
+            provider=build_openai_query_rewrite_provider(base_settings)
+        )
         self._artifact_resolver = artifact_resolver or GenerationArtifactResolver()
         self._kb_repository = KnowledgeBaseRepository(session)
         self._generation_repository = VectorIndexGenerationRepository(session)
@@ -111,9 +145,23 @@ class QueryApplicationService:
         question: str,
         *,
         history: list[dict[str, str]] | None = None,
+        enable_thinking: bool | None = None,
+        retrieval_mode: str | None = None,
         on_delta: Callable[[str], None] | None = None,
     ) -> GenerationQueryResult:
-        kb = await self._require_kb(kb_id)
+        request_started = time.monotonic()
+        total_budget = float(self._base_settings.qa_request_timeout_seconds)
+        deadline = request_started + total_budget
+        try:
+            async with asyncio.timeout(_remaining_timeout_budget(deadline, total_budget)):
+                kb = await self._require_kb(kb_id)
+        except TimeoutError as error:
+            raise AppError(
+                AppErrorCode.qa_timeout,
+                "问答请求超时，请稍后重试。",
+                status_code=504,
+                details={"timeout_seconds": total_budget},
+            ) from error
         if kb.active_vector_generation_id is None:
             raise AppError(AppErrorCode.index_not_ready, "知识库没有 Active Generation")
         return await self._query(
@@ -121,7 +169,11 @@ class QueryApplicationService:
             kb.active_vector_generation_id,
             question,
             history=history,
+            enable_thinking=enable_thinking,
+            retrieval_mode=retrieval_mode,
             on_delta=on_delta,
+            deadline=deadline,
+            request_started=request_started,
         )
 
     async def query_generation(
@@ -132,16 +184,34 @@ class QueryApplicationService:
         *,
         history: list[dict[str, str]] | None = None,
         disable_llm_cache: bool = False,
+        enable_thinking: bool | None = None,
+        retrieval_mode: str | None = None,
         on_delta: Callable[[str], None] | None = None,
     ) -> GenerationQueryResult:
-        kb = await self._require_kb(kb_id)
+        request_started = time.monotonic()
+        total_budget = float(self._base_settings.qa_request_timeout_seconds)
+        deadline = request_started + total_budget
+        try:
+            async with asyncio.timeout(_remaining_timeout_budget(deadline, total_budget)):
+                kb = await self._require_kb(kb_id)
+        except TimeoutError as error:
+            raise AppError(
+                AppErrorCode.qa_timeout,
+                "问答请求超时，请稍后重试。",
+                status_code=504,
+                details={"timeout_seconds": total_budget},
+            ) from error
         return await self._query(
             kb,
             generation_id,
             question,
             history=history,
             disable_llm_cache=disable_llm_cache,
+            enable_thinking=enable_thinking,
+            retrieval_mode=retrieval_mode,
             on_delta=on_delta,
+            deadline=deadline,
+            request_started=request_started,
         )
 
     async def _query(
@@ -152,9 +222,28 @@ class QueryApplicationService:
         *,
         history: list[dict[str, str]] | None = None,
         disable_llm_cache: bool = False,
+        enable_thinking: bool | None = None,
+        retrieval_mode: str | None = None,
         on_delta: Callable[[str], None] | None = None,
+        deadline: float | None = None,
+        request_started: float | None = None,
     ) -> GenerationQueryResult:
-        generation = await self._generation_repository.get(generation_id)
+        if request_started is None or deadline is None:
+            request_started = time.monotonic()
+            total_budget = float(self._base_settings.qa_request_timeout_seconds)
+            deadline = request_started + total_budget
+        else:
+            total_budget = max(0.0, deadline - request_started)
+        try:
+            async with asyncio.timeout(_remaining_timeout_budget(deadline, total_budget)):
+                generation = await self._generation_repository.get(generation_id)
+        except TimeoutError as error:
+            raise AppError(
+                AppErrorCode.qa_timeout,
+                "问答请求超时，请稍后重试。",
+                status_code=504,
+                details={"timeout_seconds": total_budget},
+            ) from error
         if generation is None or generation.knowledge_base_id != kb.id:
             raise AppError(
                 AppErrorCode.generation_not_found,
@@ -207,7 +296,29 @@ class QueryApplicationService:
             ).values()
             if record.document_name and record.document_id
         }
-        rewrite = await self._query_rewriter.rewrite(question, history)
+        remaining_before_rewrite = _remaining_timeout_budget(deadline, total_budget)
+        rewrite_budget = min(15.0, remaining_before_rewrite)
+        rw_sig = inspect.signature(self._query_rewriter.rewrite)
+        rw_accepts_docs = "document_names" in rw_sig.parameters or any(
+            param.kind is inspect.Parameter.VAR_KEYWORD
+            for param in rw_sig.parameters.values()
+        )
+        try:
+            async with asyncio.timeout(rewrite_budget):
+                rewrite = (
+                    await self._query_rewriter.rewrite(
+                        question, history, document_names=sorted(citation_document_ids)
+                    )
+                    if rw_accepts_docs
+                    else await self._query_rewriter.rewrite(question, history)
+                )
+        except TimeoutError as error:
+            raise AppError(
+                AppErrorCode.qa_timeout,
+                "查询理解超时，请稍后重试。",
+                status_code=504,
+                details={"timeout_seconds": rewrite_budget},
+            ) from error
         rewrite_details = rewrite.to_trace()
         if rewrite.status == "ambiguous":
             raise AppError(
@@ -216,7 +327,8 @@ class QueryApplicationService:
                 status_code=422,
                 details=rewrite_details,
             )
-        retrieval_question = rewrite.standalone_query or question
+        standalone_question = rewrite.standalone_query or question
+        retrieval_question = getattr(rewrite, "search_query", None) or standalone_question
         if rewrite.status == "failed" and rewrite.history_dependent:
             raise AppError(
                 AppErrorCode.query_rewrite_failed,
@@ -224,18 +336,19 @@ class QueryApplicationService:
                 status_code=422,
                 details=rewrite_details,
             )
-        safety = evaluate_input(retrieval_question)
-        if not safety.allowed:
-            raise AppError(
-                "SAFETY_POLICY_BLOCKED",
-                "改写后的查询未通过安全策略。",
-                status_code=403,
-                details={
-                    **rewrite_details,
-                    "safety_policy_id": safety.policy_id,
-                    "safety_matched_rule": safety.matched_rule,
-                },
-            )
+        for query_to_check in dict.fromkeys((standalone_question, retrieval_question)):
+            safety = evaluate_input(query_to_check)
+            if not safety.allowed:
+                raise AppError(
+                    "SAFETY_POLICY_BLOCKED",
+                    "改写后的查询未通过安全策略。",
+                    status_code=403,
+                    details={
+                        **rewrite_details,
+                        "safety_policy_id": safety.policy_id,
+                        "safety_matched_rule": safety.matched_rule,
+                    },
+                )
         settings, strategy_fingerprint, _config_authenticated = settings_for_generation(
             self._base_settings,
             kb,
@@ -259,29 +372,59 @@ class QueryApplicationService:
             runtime_kwargs["strategy_fingerprint"] = strategy_fingerprint
         if accepts_varkw or "runtime_role" in sig.parameters:
             runtime_kwargs["runtime_role"] = runtime_role
-        runtime = await self._runtime_manager.get_runtime(
-            kb.id,
-            settings,
-            **runtime_kwargs,
-        )
+        strategy_total = float(settings.qa_request_timeout_seconds)
+        effective_budget = min(total_budget, strategy_total)
+        effective_deadline = min(deadline, request_started + strategy_total)
+        try:
+            async with asyncio.timeout(
+                _remaining_timeout_budget(effective_deadline, effective_budget)
+            ):
+                runtime = await self._runtime_manager.get_runtime(
+                    kb.id,
+                    settings,
+                    **runtime_kwargs,
+                )
+        except TimeoutError as error:
+            raise AppError(
+                AppErrorCode.qa_timeout,
+                "问答请求超时，请稍后重试。",
+                status_code=504,
+                details={"timeout_seconds": effective_budget},
+            ) from error
         operational_metrics.set(f"active_generation.{kb.id}", generation.id)
+        remaining_for_runtime = _remaining_timeout_budget(effective_deadline, effective_budget)
         result = await _run_query_with_timeout(
             runtime,
-            retrieval_question,
-            mode=settings.phase10b_query_mode,
+            standalone_question,
+            retrieval_query=retrieval_question,
+            mode=retrieval_mode or settings.phase10b_query_mode,
             top_k=settings.phase10b_top_k,
             chunk_top_k=settings.phase10b_chunk_top_k,
-            timeout_seconds=settings.qa_request_timeout_seconds,
+            timeout_seconds=remaining_for_runtime,
+            enable_thinking=enable_thinking,
             on_delta=on_delta,
         )
-        document_ids = await self._citation_document_ids(
-            kb.id, generation, snapshot_ids=citation_document_ids
-        )
+        try:
+            async with asyncio.timeout(
+                _remaining_timeout_budget(effective_deadline, effective_budget)
+            ):
+                document_ids = await self._citation_document_ids(
+                    kb.id, generation, snapshot_ids=citation_document_ids
+                )
+        except TimeoutError as error:
+            raise AppError(
+                AppErrorCode.qa_timeout,
+                "问答请求超时，请稍后重试。",
+                status_code=504,
+                details={"timeout_seconds": effective_budget},
+            ) from error
         if result.retrieval_trace is not None:
-            normalized_retrieval_query = result.retrieval_trace.normalized_query
             trace = result.retrieval_trace.with_query_rewrite(
                 rewrite,
-                retrieval_query=normalized_retrieval_query,
+                retrieval_query=(
+                    result.retrieval_trace.retrieval_query
+                    or result.retrieval_trace.normalized_query
+                ),
             )
             result = replace(
                 result,

@@ -10,18 +10,20 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePath
 from typing import Any
 
-from industrial_rag.citation_formatter import Citation, encode_source_ref
+from industrial_rag.citation_formatter import Citation, collect_citations, encode_source_ref
 from industrial_rag.evidence_policy import (
     DOCUMENT_ALIASES,
     EvidenceCandidate,
     EvidenceDecision,
     distinct_terms,
     is_continuation_step,
+    is_heading_only_chunk,
+    is_toc_chunk,
     match_terms,
     normalize_line_wraps,
     select_evidence,
@@ -51,13 +53,127 @@ _QUERY_FILLER = re.compile(
 _CLAUSE_SPLIT = re.compile(r"[？?！!。；;]+")
 # “及”仅在独立连接词位置切分，避免切碎“涉及/危及/及时/以及”等词。
 _SUBTOPIC_SPLIT = re.compile(r"或者|以及|还是|或|(?<![涉危波顾企普论触])及(?![时格早])|/|、|[，,\s]+")
-_EXCLUDED = re.compile(r"(?:(?:不要|不必|无需|不)(?:引用|检索|查询|参考|依据|纳入|使用|查)|不用|排除|忽略)(?:另一本|另一个|另一份)?\s*[^，,。；;]{0,18}$")
+_EXCLUDED = re.compile(r"(?:(?:不要|不必|无需|不)(?:引用|检索|查询|参考|依据|纳入|使用|查|看)|不用|(?<!不)排除|忽略)(?:另一本|另一个|另一份)?\s*[^，,。；;]{0,18}$")
 _FILENAME = re.compile(r"(?<![a-z0-9_.-])[a-z0-9][a-z0-9_.-]*\.pdf(?![a-z0-9])", re.I)
+_MODEL_ALIAS_RE = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"((?:[A-Za-z]+\d+[A-Za-z0-9]*|[1-9]\d{2,}[A-Za-z]*))"
+    r"(?:\s+(v\d+|\d{2}))?"
+    r"(?![A-Za-z0-9])",
+    re.I,
+)
+_BRAND_PHRASE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(fusionone\s+[a-z0-9]{2,}|fusionos\s+\d{2})(?![A-Za-z0-9])",
+    re.I,
+)
+_CAMEL_PRODUCT_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{4,})(?![A-Za-z0-9])")
+_YEAR_ALIAS_RE = re.compile(r"^(?:19|20)\d{2}$")
+_MAX_SPEC_OVERVIEW_SELECTED = 20
+_STEM_LATIN_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
+_STEM_BRAND_PREFIXES = frozenset(
+    {
+        "fusionserver",
+        "fusionone",
+        "xfusion",
+        "fusionpod",
+        "fusionos",
+        "fusiondirector",
+    }
+)
+_OVERVIEW_CUE = re.compile(
+    r"介绍|概述|简介|概况|讲讲|讲解|说说|聊聊|了解|是什么|是啥|特点|特性|优势|亮点|定位|主要功能|核心功能"
+)
+_SPEC_OVERVIEW_CUE = re.compile(r"配置|规格|参数|硬件|性能|形态|尺寸|接口|扩展")
+_SPEC_SECTION_CUE = re.compile(
+    r"技术规格|规格参数|产品规格|硬件规格|配置参数|主要参数|基本参数|spec",
+    re.I,
+)
+_SPEC_PRIORITY_KEYS = (
+    "形态",
+    "处理器",
+    "cpu",
+    "gpu",
+    "加速卡",
+    "内存",
+    "存储",
+    "硬盘",
+    "pcie",
+    "pcle",
+    "网络",
+    "电源",
+    "风扇",
+    "尺寸",
+    "管理",
+)
+_OVERVIEW_FILLER = re.compile(
+    r"请|帮我|帮忙|麻烦|简单|简要|大概|大致|详细|全面|系统|展开|介绍|一下|下|概述|简介|概况|"
+    r"讲讲|讲解|说说|说明|聊聊|了解|看下|看看|是什么|是啥|干什么用的|干嘛用的|有哪些|有什么|"
+    r"特点|特性|优势|亮点|定位|产品|主要功能|核心功能|功能|配置|规格|参数|硬件|性能|主要|核心|基本|"
+    r"整体|总体|全部|服务器|规格书|白皮书|说明书|彩页|手册|文档|资料|情况|表现|"
+    r"怎么样|如何|什么|和|与|及|的|了|呢|吧|吗|啊|呀|[？?！!。，,、；;：:\s]+"
+)
+_OVERVIEW_BOILERPLATE = re.compile(
+    r"商标声明|版权所有|Copyright|All rights reserved|免责声明|法律声明",
+    re.I,
+)
+_GENERIC_FILENAME_WORDS = frozenset(
+    {
+        "ansi",
+        "chinese",
+        "compute",
+        "datasheet",
+        "english",
+        "factory",
+        "fusionone",
+        "fusionserver",
+        "guide",
+        "issue",
+        "manual",
+        "server",
+        "spec",
+        "storage",
+        "token",
+        "user",
+        "version",
+        "whitepaper",
+    }
+)
+
+
+def _derive_filename_aliases(name: str) -> set[str]:
+    """从文件名提取可用于路由的产品型号与唯一英文产品标识。"""
+    stem = PurePath(name).stem
+    aliases: set[str] = set()
+    stripped_stem = re.sub(r"\s*[（(][^（）()]{1,20}[）)]\s*$", "", stem).strip()
+    if stripped_stem and stripped_stem != stem and len(stripped_stem) >= 2:
+        aliases.add(stripped_stem.casefold())
+    for match in _MODEL_ALIAS_RE.finditer(stem):
+        model = match.group(1).casefold()
+        ver = match.group(2).casefold() if match.group(2) else None
+        if model.startswith("v") and model[1:].isdecimal():
+            continue
+        if _YEAR_ALIAS_RE.fullmatch(model):
+            continue
+        if model not in _GENERIC_FILENAME_WORDS:
+            aliases.add(model)
+            if ver:
+                aliases.add(f"{model} {ver}")
+    for match in _BRAND_PHRASE_RE.finditer(stem):
+        aliases.add(" ".join(match.group(1).casefold().split()))
+    for match in _CAMEL_PRODUCT_RE.finditer(stem):
+        raw = match.group(1)
+        lowered = raw.casefold()
+        if lowered in _GENERIC_FILENAME_WORDS:
+            continue
+        # 仅保留带内部大小写变化的产品品牌词（如 iBMC、FusionDirector、FusionPoD）
+        if any(c.islower() for c in raw) and any(c.isupper() for c in raw[1:]):
+            aliases.add(lowered)
+    return aliases
 
 
 def _search_text(text: str) -> str:
     compact = normalize_line_wraps(text)
-    return compact.replace("对正", "对中").replace("误差", "偏差")
+    return compact.replace("对正", "对中").replace("误差", "偏差").replace("供电", "电源")
 
 
 # 原有点名手册检索路径使用的归一化与停用填充词，保持与改造前完全一致。
@@ -111,11 +227,48 @@ def _build_subqueries(cleaned_clauses: list[str]) -> list[str]:
     return subqueries[:_MAX_SUBQUERIES]
 
 
+def derive_document_aliases(document_names: Sequence[str]) -> dict[str, frozenset[str]]:
+    """Derive unambiguous product/document routing aliases keyed by lowercased document name."""
+    cleaned = tuple(
+        dict.fromkeys(
+            str(name).strip()
+            for name in document_names
+            if isinstance(name, str) and str(name).strip()
+        )
+    )
+    derived_by_doc: dict[str, set[str]] = {}
+    alias_owners: dict[str, set[str]] = defaultdict(set)
+    for name in cleaned:
+        doc_fold = name.casefold()
+        derived = _derive_filename_aliases(name)
+        derived_by_doc[doc_fold] = derived
+        for alias in derived:
+            alias_owners[alias].add(doc_fold)
+    result: dict[str, frozenset[str]] = {}
+    for name in cleaned:
+        doc_fold = name.casefold()
+        unique_derived = {
+            alias for alias in derived_by_doc[doc_fold] if len(alias_owners[alias]) == 1
+        }
+        result[doc_fold] = frozenset(
+            {
+                doc_fold,
+                PurePath(name).stem.casefold(),
+                *DOCUMENT_ALIASES.get(name, ()),
+                *unique_derived,
+            }
+        )
+    return result
+
+
 @dataclass(frozen=True, slots=True)
 class ManualSearch:
     names: tuple[str, ...]
     decision: EvidenceDecision
     candidates: tuple[dict[str, Any], ...]
+    overview_kind: str | None = None
+    excluded_doc_ids: tuple[str, ...] = ()
+    excluded_doc_names: tuple[str, ...] = ()
 
 
 class ManualRetriever:
@@ -131,16 +284,22 @@ class ManualRetriever:
                     by_doc_page[(key, int(record["page_start"]))].append(record)
         self._groups = dict(groups)
         self._by_doc_page = dict(by_doc_page)
-        self._aliases = {}
-        for key in groups:
-            name = key[1]
-            self._aliases[key] = {name.casefold(), PurePath(name).stem.casefold(), *DOCUMENT_ALIASES.get(name, ())}
+        aliases_by_doc = derive_document_aliases([key[1] for key in groups])
+        self._aliases = {
+            key: set(aliases_by_doc.get(key[1].casefold(), ()))
+            for key in groups
+        }
         self._patterns = {
             alias: re.compile(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", re.I)
             for alias in {item for names in self._aliases.values() for item in names}
         }
         self._indexes: dict[tuple[tuple[str, str], str], BM25Index] = {}
         self._registry = registry
+
+    @property
+    def document_names(self) -> tuple[str, ...]:
+        """Return sorted document names indexed by this retriever."""
+        return tuple(sorted(key[1] for key in self._groups))
 
     def _strip_aliases(self, text: str, keys: tuple[tuple[str, str], ...]) -> str:
         query = text
@@ -151,6 +310,29 @@ class ManualRetriever:
         for alias in aliases:
             query = self._patterns[alias].sub(" ", query)
         query = _FILENAME.sub(" ", query)
+        brand_tokens = sorted(
+            {
+                tok
+                for key in keys
+                for tok in _STEM_LATIN_TOKEN_RE.findall(PurePath(key[1]).stem)
+                if tok.casefold() in _STEM_BRAND_PREFIXES
+                or (
+                    len(tok) >= 6
+                    and tok[0].isupper()
+                    and tok[-1].islower()
+                    and any(c.islower() for c in tok)
+                    and any(c.isupper() for c in tok[1:])
+                )
+            },
+            key=lambda item: (-len(item), item),
+        )
+        for tok in brand_tokens:
+            query = re.sub(
+                rf"(?<![A-Za-z0-9]){re.escape(tok)}(?![A-Za-z0-9])",
+                " ",
+                query,
+                flags=re.I,
+            )
         return _search_text(_QUERY_FILLER.sub(" ", query).strip())
 
     def _applicable_clauses(
@@ -214,31 +396,106 @@ class ManualRetriever:
                     present.add(next_id)
         return added
 
-    def search(self, question: str, evidence: dict[str, Any]) -> ManualSearch | None:
+    def strip_scope_aliases(self, question: str) -> str:
+        """Public helper to strip known manual aliases from a query string."""
+        return self._strip_aliases(question, tuple(self._groups.keys()))
+
+    def _resolve_scope(
+        self, admit_question: str
+    ) -> tuple[list[tuple[int, tuple[str, str]]], set[tuple[str, str]], tuple[str, ...]]:
         matches: list[tuple[int, tuple[str, str]]] = []
         excluded_keys: set[tuple[str, str]] = set()
         for key, names in self._aliases.items():
             starts = [
-                hit.start() for alias in names for hit in self._patterns[alias].finditer(question)
-                if not alias.isdecimal() or _SCOPE_CUE.search(question)
+                hit.start()
+                for alias in names
+                for hit in self._patterns[alias].finditer(admit_question)
+                if not alias.isdecimal() or _SCOPE_CUE.search(admit_question)
             ]
-            if any(_excluded(question, start) for start in starts):
+            if any(_excluded(admit_question, start) for start in starts):
                 excluded_keys.add(key)
             elif starts:
                 matches.append((min(starts), key))
         known_names = {key[1].casefold() for key in self._groups}
-        unknown = tuple(dict.fromkeys(
-            item.group() for item in _FILENAME.finditer(question)
-            if item.group().casefold() not in known_names and not _excluded(question, item.start())
-        ))
+        unknown = tuple(
+            dict.fromkeys(
+                item.group()
+                for item in _FILENAME.finditer(admit_question)
+                if item.group().casefold() not in known_names
+                and not _excluded(admit_question, item.start())
+            )
+        )
+        return matches, excluded_keys, unknown
+
+    def excluded_documents(self, question: str) -> tuple[frozenset[str], frozenset[str]]:
+        """Return (excluded_doc_ids, excluded_doc_names) explicitly excluded by question."""
+        _, excluded_keys, _ = self._resolve_scope(question)
+        return (
+            frozenset(key[0] for key in excluded_keys),
+            frozenset(key[1] for key in excluded_keys),
+        )
+
+    @staticmethod
+    def filter_excluded_payload(
+        excluded_ids: frozenset[str] | set[str],
+        excluded_names: frozenset[str] | set[str],
+        evidence: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Strip chunks and references belonging to explicitly excluded documents."""
+        if (not excluded_ids and not excluded_names) or not isinstance(evidence, dict):
+            return evidence
+        data = evidence.get("data")
+        if not isinstance(data, dict):
+            return evidence
+
+        def _is_excluded_row(row: Any) -> bool:
+            if not isinstance(row, Mapping):
+                return False
+            doc_id = str(row.get("document_id") or "").strip()
+            if doc_id and doc_id in excluded_ids:
+                return True
+            doc_name = str(row.get("document_name") or "").strip()
+            if doc_name and doc_name in excluded_names:
+                return True
+            cits = collect_citations({"data": {"references": [], "chunks": [dict(row)]}})
+            return any(c.source_file in excluded_names for c in cits)
+
+        filtered_data = dict(data)
+        if isinstance(data.get("chunks"), list):
+            filtered_data["chunks"] = [row for row in data["chunks"] if not _is_excluded_row(row)]
+        if isinstance(data.get("references"), list):
+            filtered_data["references"] = [
+                row for row in data["references"] if not _is_excluded_row(row)
+            ]
+        return {**evidence, "data": filtered_data}
+
+    def filter_excluded_evidence(self, question: str, evidence: dict[str, Any]) -> dict[str, Any]:
+        """Strip chunks and references excluded by the semantic question."""
+        excluded_ids, excluded_names = self.excluded_documents(question)
+        return self.filter_excluded_payload(excluded_ids, excluded_names, evidence)
+
+    def search(
+        self,
+        question: str,
+        evidence: dict[str, Any],
+        *,
+        rerank_scores: Mapping[str, float] | None = None,
+        semantic_question: str | None = None,
+    ) -> ManualSearch | None:
+        admit_question = (semantic_question or question).strip() or question
+        matches, excluded_keys, unknown = self._resolve_scope(admit_question)
         if not matches and not unknown and not excluded_keys:
             # 只有“两份/所有手册”而没有点名任何手册：沿用全局检索（golden set 显示其效果更好）。
             return None
         matches.sort()
         matched_keys = tuple(key for _, key in matches)
+        excluded_ids = frozenset(key[0] for key in excluded_keys)
+        excluded_names = frozenset(key[1] for key in excluded_keys)
+        excluded_id_tuple = tuple(sorted(excluded_ids))
+        excluded_name_tuple = tuple(sorted(excluded_names))
         multi_manual_requested = (
-            bool(_MULTI_MANUAL_CUE.search(question))
-            and not bool(_SINGLE_SCOPE_ONLY_CUE.search(question))
+            bool(_MULTI_MANUAL_CUE.search(admit_question))
+            and not bool(_SINGLE_SCOPE_ONLY_CUE.search(admit_question))
             and len(self._groups) >= 2
         )
         remaining: tuple[tuple[str, str], ...] = ()
@@ -255,37 +512,343 @@ class ManualRetriever:
         expanded = bool(remaining)
         requests = matched_keys + remaining
         if expanded and len(requests) + len(unknown) > _MAX_MANUALS:
-            return None
+            if not excluded_keys:
+                return None
+            filtered_evidence = self.filter_excluded_payload(
+                excluded_ids, excluded_names, evidence
+            )
+            if rerank_scores:
+                data_block = filtered_evidence.get("data")
+                if isinstance(data_block, dict) and isinstance(data_block.get("chunks"), list):
+                    scored_chunks = []
+                    for row in data_block["chunks"]:
+                        if isinstance(row, Mapping):
+                            cid = str(row.get("child_chunk_id") or row.get("chunk_id") or "")
+                            if cid in rerank_scores:
+                                scored_chunks.append({**row, "rerank_score": rerank_scores[cid]})
+                                continue
+                        scored_chunks.append(row)
+                    filtered_evidence = {
+                        **filtered_evidence,
+                        "data": {**data_block, "chunks": scored_chunks},
+                    }
+            allowed_names = tuple(key[1] for key in requests) + unknown
+            filtered_chunks = tuple(
+                row
+                for row in (filtered_evidence.get("data", {}).get("chunks") or [])
+                if isinstance(row, dict)
+            )
+            overflow_decision = select_evidence(
+                admit_question,
+                filtered_evidence,
+                diversify=True,
+            )
+            return ManualSearch(
+                allowed_names,
+                overflow_decision,
+                filtered_chunks,
+                excluded_doc_ids=excluded_id_tuple,
+                excluded_doc_names=excluded_name_tuple,
+            )
         names = tuple(key[1] for key in requests) + unknown
-        if len(set(names)) != len(names) or len(names) > _MAX_MANUALS:
-            return ManualSearch(names, EvidenceDecision(False, None, ()), ())
+        if not names or len(set(names)) != len(names) or len(names) > _MAX_MANUALS:
+            return ManualSearch(
+                names,
+                EvidenceDecision(False, None, ()),
+                (),
+                excluded_doc_ids=excluded_id_tuple,
+                excluded_doc_names=excluded_name_tuple,
+            )
 
         dense_chunks = evidence.get("data", {}).get("chunks", [])
         selected: list[EvidenceCandidate] = []
         candidates: list[dict[str, Any]] = []
+        overview_kinds: set[str] = set()
         scope_keys = (*requests, *excluded_keys)
         for key in requests:
             same_document = [
                 row for row in dense_chunks
                 if isinstance(row, dict) and row.get("document_id") == key[0]
             ]
-            if expanded:
+            incoming_by_key: dict[tuple[str, int | None], str] = {}
+            incoming_by_id: dict[str, str] = {}
+            source_chunk_by_id: dict[str, str] = {}
+            for row in same_document:
+                cid = str(row.get("child_chunk_id") or row.get("chunk_id") or "").strip()
+                if not cid:
+                    continue
+                content_val = str(row.get("content") or "")
+                raw_page = row.get("page_start")
+                page_val = int(raw_page) if raw_page is not None else None
+                if content_val:
+                    incoming_by_key[(cid, page_val)] = content_val
+                    incoming_by_id.setdefault(cid, content_val)
+                src_cid = str(row.get("source_chunk_id") or "").strip()
+                if src_cid:
+                    source_chunk_by_id[cid] = src_cid
+            overview_kind = (
+                None
+                if expanded
+                else self._overview_query_kind(semantic_question or question, scope_keys)
+            )
+            use_expanded = expanded or self._is_fine_grained_manual(key)
+            if overview_kind is not None:
+                overview_kinds.add(overview_kind)
+                rows, decision = self._overview_manual_search(
+                    key,
+                    same_document,
+                    incoming_by_id=incoming_by_id,
+                    kind=overview_kind,
+                )
+            elif use_expanded:
                 rows, decision = self._expanded_manual_search(
-                    question, key, excluded_keys, scope_keys, same_document
+                    question,
+                    key,
+                    excluded_keys,
+                    scope_keys,
+                    same_document,
+                    incoming_by_id=incoming_by_id,
+                    rerank_scores=rerank_scores,
+                    admit_question=admit_question,
                 )
             else:
-                rows, decision = self._legacy_manual_search(question, key, scope_keys, same_document)
+                rows, decision = self._legacy_manual_search(
+                    question,
+                    key,
+                    scope_keys,
+                    same_document,
+                    incoming_by_id=incoming_by_id,
+                    rerank_scores=rerank_scores,
+                    admit_question=admit_question,
+                )
             candidates.extend(rows)
-            # Synonyms are used for ranking only. Every citation keeps the original text.
+            # Synonyms are used for ranking only. Every citation keeps the original or C3 aggregated text.
             for candidate in decision.selected:
-                record = self._registry.record_for_chunk(candidate.citation.chunk_id)
+                cid = candidate.citation.chunk_id
+                source_cid = source_chunk_by_id.get(cid, cid)
+                record = self._registry.record_for_chunk(source_cid)
                 if record:
-                    selected.append(EvidenceCandidate(candidate.citation, str(record["content"]), candidate.rank))
+                    text = (
+                        incoming_by_key.get((cid, candidate.citation.page_number))
+                        or incoming_by_id.get(cid)
+                        or str(record["content"])
+                    )
+                    selected.append(EvidenceCandidate(candidate.citation, text, candidate.rank))
         return ManualSearch(
             names,
             EvidenceDecision(bool(selected), names[0] if len(names) == 1 else None, tuple(selected)),
             tuple(candidates),
+            overview_kind=next(iter(overview_kinds)) if len(overview_kinds) == 1 else None,
+            excluded_doc_ids=excluded_id_tuple,
+            excluded_doc_names=excluded_name_tuple,
         )
+
+    def _overview_query_kind(
+        self, question: str, scope_keys: tuple[tuple[str, str], ...]
+    ) -> str | None:
+        """识别点名具体产品且剥离产品标识与口语引导词后仅余概览/配置意图的问题。"""
+        stripped = question
+        aliases = sorted(
+            {alias for key in scope_keys for alias in self._aliases[key]},
+            key=lambda item: (-len(item), item),
+        )
+        for alias in aliases:
+            stripped = self._patterns[alias].sub(" ", stripped)
+        stripped = _FILENAME.sub(" ", stripped)
+        stem_tokens = sorted(
+            {
+                tok
+                for key in scope_keys
+                for tok in _STEM_LATIN_TOKEN_RE.findall(PurePath(key[1]).stem)
+            },
+            key=lambda item: (-len(item), item),
+        )
+        for tok in stem_tokens:
+            stripped = re.sub(rf"(?<![A-Za-z0-9]){re.escape(tok)}(?![A-Za-z0-9])", " ", stripped, flags=re.I)
+        stripped = stripped.strip()
+        if _OVERVIEW_FILLER.sub("", stripped) != "":
+            return None
+        if _SPEC_OVERVIEW_CUE.search(stripped):
+            return "spec"
+        if _OVERVIEW_CUE.search(stripped):
+            return "overview"
+        return None
+
+    def _is_overview_query(self, question: str, scope_keys: tuple[tuple[str, str], ...]) -> bool:
+        """识别点名具体产品且剥离产品名与口语引导词后无特定属性词的概览查询。"""
+        return self._overview_query_kind(question, scope_keys) is not None
+
+    def _overview_manual_search(
+        self,
+        key: tuple[str, str],
+        same_document: list[dict[str, Any]],
+        *,
+        incoming_by_id: Mapping[str, str] | None = None,
+        kind: str = "overview",
+    ) -> tuple[list[dict[str, Any]], EvidenceDecision]:
+        """对产品概览或宽泛配置提问，分别选取简介正文或核心规格表格行。"""
+        if kind == "spec":
+            spec_picked = self._pick_spec_overview_candidates(key, incoming_by_id=incoming_by_id)
+            if spec_picked:
+                picked_ids = [cid for cid, _page, _text in spec_picked]
+                rows = self._rows(
+                    key,
+                    picked_ids,
+                    {cid: float(len(spec_picked) - idx) for idx, cid in enumerate(picked_ids)},
+                )
+                selected = tuple(
+                    EvidenceCandidate(Citation(key[1], page, cid), text, idx)
+                    for idx, (cid, page, text) in enumerate(spec_picked)
+                )
+                return rows, EvidenceDecision(bool(selected), key[1], selected)
+
+        seen_ids: set[str] = set()
+        ordered_candidates: list[tuple[str, int, str]] = []
+
+        def _append_candidate(cid: str, page: int, text: str) -> None:
+            if not cid or cid in seen_ids:
+                return
+            cleaned = text.strip()
+            if len(cleaned) < 25 or is_toc_chunk(cleaned) or is_heading_only_chunk(cleaned):
+                return
+            seen_ids.add(cid)
+            ordered_candidates.append((cid, page, text))
+
+        for row in same_document:
+            cid = str(row.get("child_chunk_id") or row.get("chunk_id") or "").strip()
+            rec = self._registry.record_for_chunk(str(row.get("source_chunk_id") or cid))
+            raw_page = row.get("page_start") or (rec.get("page_start") if rec else None) or 1
+            text = str(row.get("content") or (rec.get("content") if rec else "") or "")
+            _append_candidate(cid, int(raw_page), text)
+
+        fallback_records = sorted(
+            self._groups.get(key, ()),
+            key=lambda rec: (int(rec.get("page_start") or 999), str(rec.get("chunk_id") or "")),
+        )
+        for rec in fallback_records:
+            cid = str(rec.get("chunk_id") or "").strip()
+            text = (incoming_by_id or {}).get(cid) or str(rec.get("content") or "")
+            _append_candidate(cid, int(rec.get("page_start") or 1), text)
+
+        substantive = [c for c in ordered_candidates if not _OVERVIEW_BOILERPLATE.search(c[2])]
+        boilerplate = [c for c in ordered_candidates if _OVERVIEW_BOILERPLATE.search(c[2])]
+        picked = (substantive + boilerplate)[:_MAX_SELECTED_PER_MANUAL]
+        picked_ids = [cid for cid, _page, _text in picked]
+        rows = self._rows(
+            key,
+            picked_ids,
+            {cid: float(len(picked) - idx) for idx, cid in enumerate(picked_ids)},
+        )
+        selected = tuple(
+            EvidenceCandidate(Citation(key[1], page, cid), text, idx)
+            for idx, (cid, page, text) in enumerate(picked)
+        )
+        return rows, EvidenceDecision(bool(selected), key[1], selected)
+
+    def _pick_spec_overview_candidates(
+        self,
+        key: tuple[str, str],
+        *,
+        incoming_by_id: Mapping[str, str] | None = None,
+    ) -> list[tuple[str, int, str]]:
+        """从文档分组中按核心参数优先级提取规格块，供宽泛配置提问使用。"""
+        scored: list[tuple[tuple[int, int, int, int], str, int, str]] = []
+        seen_ids: set[str] = set()
+        for order_idx, rec in enumerate(self._groups.get(key, ())):
+            cid = str(rec.get("chunk_id") or "").strip()
+            if not cid or cid in seen_ids:
+                continue
+            text = (incoming_by_id or {}).get(cid) or str(rec.get("content") or "")
+            cleaned = text.strip()
+            if (
+                not cleaned
+                or is_toc_chunk(cleaned)
+                or is_heading_only_chunk(cleaned)
+                or _OVERVIEW_BOILERPLATE.search(cleaned)
+            ):
+                continue
+            first_line = cleaned.splitlines()[0].strip()
+            has_pipe_row = " | " in first_line
+            min_len = 10 if has_pipe_row else 25
+            if len(cleaned) < min_len:
+                continue
+            section_title = str(rec.get("section_title") or "").replace(" ", "")
+            section_path = " ".join(str(x) for x in (rec.get("section_path") or ())).replace(" ", "")
+            is_spec_chunk = (
+                rec.get("content_type") == "parameter_table"
+                or bool(_SPEC_SECTION_CUE.search(section_title))
+                or bool(_SPEC_SECTION_CUE.search(section_path))
+                or has_pipe_row
+            )
+            if not is_spec_chunk:
+                continue
+            seen_ids.add(cid)
+            header_key = (
+                first_line.split("|", 1)[0].strip().casefold()
+                if "|" in first_line
+                else first_line[:24].casefold()
+            )
+            key_priority = len(_SPEC_PRIORITY_KEYS)
+            for p_idx, token in enumerate(_SPEC_PRIORITY_KEYS):
+                if token in header_key:
+                    key_priority = p_idx
+                    break
+            page = int(rec.get("page_start") or 999)
+            sort_key = (
+                0 if key_priority < len(_SPEC_PRIORITY_KEYS) else 1,
+                key_priority,
+                page,
+                order_idx,
+            )
+            scored.append((sort_key, cid, int(rec.get("page_start") or 1), text))
+        scored.sort(key=lambda item: item[0])
+        if scored:
+            anchor_cid = scored[0][1]
+            parent = self._registry.parent_record_for_chunk(anchor_cid)
+            if parent is not None:
+                p_text = str(parent.get("content") or "").strip()
+                p_sec = (
+                    str(parent.get("section_title") or "")
+                    + " "
+                    + " ".join(str(x) for x in (parent.get("section_path") or ()))
+                ).replace(" ", "")
+                if bool(_SPEC_SECTION_CUE.search(p_sec)) and not _OVERVIEW_BOILERPLATE.search(p_text):
+                    parent_id = str(parent.get("parent_chunk_id") or "").strip()
+                    selected_rows: list[tuple[str, int, str]] = []
+                    seen_selected: set[str] = set()
+                    for rec in self._registry.child_records_for_parent(parent_id):
+                        cid = str(rec.get("chunk_id") or "").strip()
+                        if not cid or cid in seen_selected:
+                            continue
+                        text = (incoming_by_id or {}).get(cid) or str(rec.get("content") or "")
+                        cleaned = text.strip()
+                        if (
+                            not cleaned
+                            or is_toc_chunk(cleaned)
+                            or is_heading_only_chunk(cleaned)
+                            or _OVERVIEW_BOILERPLATE.search(cleaned)
+                        ):
+                            continue
+                        seen_selected.add(cid)
+                        selected_rows.append((cid, int(rec.get("page_start") or 1), text))
+                    for _sk, cid, page, text in scored:
+                        if cid in seen_selected:
+                            continue
+                        seen_selected.add(cid)
+                        selected_rows.append((cid, page, text))
+                        if len(selected_rows) >= _MAX_SPEC_OVERVIEW_SELECTED:
+                            break
+                    if selected_rows:
+                        return selected_rows[:_MAX_SPEC_OVERVIEW_SELECTED]
+        return [(cid, page, text) for _sk, cid, page, text in scored[:_MAX_SPEC_OVERVIEW_SELECTED]]
+
+    def _is_fine_grained_manual(self, key: tuple[str, str]) -> bool:
+        """识别 MinerU structured-rows 细粒度分块文档，避免点名查询受窄名额限制。"""
+        records = self._groups.get(key, ())
+        if len(records) < 15:
+            return False
+        avg_len = sum(len(str(rec.get("content") or "")) for rec in records) / len(records)
+        return avg_len < 320
 
     def _index(self, key: tuple[str, str], mode: str) -> BM25Index:
         normalize = _search_text if mode == "expanded" else _legacy_search_text
@@ -325,25 +888,43 @@ class ManualRetriever:
         key: tuple[str, str],
         scope_keys: tuple[tuple[str, str], ...],
         same_document: list[dict[str, Any]],
+        *,
+        incoming_by_id: Mapping[str, str] | None = None,
+        rerank_scores: Mapping[str, float] | None = None,
+        admit_question: str | None = None,
     ) -> tuple[list[dict[str, Any]], EvidenceDecision]:
-        """原有逻辑：整句单查询 BM25，每册按匹配度取前 2 条（不做多样化）。"""
-        query = question
+        """原有逻辑：整句单查询 BM25 召回，严格依据独立问题（admit_question）做证据准入。"""
         aliases = sorted(
             {alias for scope_key in scope_keys for alias in self._aliases[scope_key]},
             key=lambda item: (-len(item), item),
         )
-        for alias in aliases:
-            query = self._patterns[alias].sub(" ", query)
-        query = _FILENAME.sub(" ", query)
-        query = _legacy_search_text(_LEGACY_QUERY_FILLER.sub(" ", query).strip())
-        hits = self._index(key, "legacy").search(query, limit=_LEGACY_HITS_PER_MANUAL)
+
+        def _clean_legacy_q(raw_q: str) -> str:
+            q = raw_q
+            for alias in aliases:
+                q = self._patterns[alias].sub(" ", q)
+            q = _FILENAME.sub(" ", q)
+            return _legacy_search_text(_LEGACY_QUERY_FILLER.sub(" ", q).strip())
+
+        retrieval_q = _clean_legacy_q(question)
+        admit_q = _clean_legacy_q(admit_question or question)
+        hits = self._index(key, "legacy").search(retrieval_q, limit=_LEGACY_HITS_PER_MANUAL)
         rows = self._rows(key, [hit.child_chunk_id for hit in hits], {hit.child_chunk_id: hit.score for hit in hits})
+        if incoming_by_id:
+            for row in rows:
+                cid = str(row.get("child_chunk_id") or "")
+                if cid in incoming_by_id:
+                    row["content"] = incoming_by_id[cid]
+        payload_chunks = []
+        for row in rows + same_document:
+            cid = str(row.get("child_chunk_id") or row.get("chunk_id") or "")
+            item = {**row, "content": _legacy_search_text(str(row.get("content") or ""))}
+            if rerank_scores and cid in rerank_scores:
+                item["rerank_score"] = rerank_scores[cid]
+            payload_chunks.append(item)
         decision = select_evidence(
-            query,
-            {"data": {"chunks": [
-                {**row, "content": _legacy_search_text(str(row.get("content") or ""))}
-                for row in rows + same_document
-            ]}},
+            admit_q,
+            {"data": {"chunks": payload_chunks}},
             limit=_SELECTED_PER_MANUAL,
         )
         return rows, decision
@@ -355,8 +936,12 @@ class ManualRetriever:
         excluded_keys: set[tuple[str, str]],
         scope_keys: tuple[tuple[str, str], ...],
         same_document: list[dict[str, Any]],
+        *,
+        incoming_by_id: Mapping[str, str] | None = None,
+        rerank_scores: Mapping[str, float] | None = None,
+        admit_question: str | None = None,
     ) -> tuple[list[dict[str, Any]], EvidenceDecision]:
-        """作用域展开场景：按子句路由 + 多子主题 BM25 融合 + 跨页续接 + 边际收益筛选。"""
+        """作用域展开场景：按子句路由 + 多子主题 BM25 融合 + 严格依据独立问题准入。"""
         app_clauses = self._applicable_clauses(question, key, excluded_keys)
         cleaned_clauses = [
             cleaned for cleaned in (self._strip_aliases(clause, scope_keys) for clause in app_clauses) if cleaned
@@ -364,7 +949,15 @@ class ManualRetriever:
         if not cleaned_clauses:
             fallback_q = self._strip_aliases(question, scope_keys)
             cleaned_clauses = [fallback_q] if fallback_q else [question.strip()]
-        combined_q = " ".join(cleaned_clauses)
+        admit_raw = admit_question or question
+        admit_clauses = self._applicable_clauses(admit_raw, key, excluded_keys)
+        cleaned_admit_clauses = [
+            cleaned for cleaned in (self._strip_aliases(clause, scope_keys) for clause in admit_clauses) if cleaned
+        ]
+        if not cleaned_admit_clauses:
+            fallback_admit = self._strip_aliases(admit_raw, scope_keys)
+            cleaned_admit_clauses = [fallback_admit] if fallback_admit else [admit_raw.strip()]
+        admit_combined_q = " ".join(cleaned_admit_clauses)
         subqueries = _build_subqueries(cleaned_clauses)
         index = self._index(key, "expanded")
         fused_scores: dict[str, float] = defaultdict(float)
@@ -374,21 +967,34 @@ class ManualRetriever:
                 rec = self._registry.record_for_chunk(hit.child_chunk_id)
                 if not rec:
                     continue
-                penalty = structural_penalty(combined_q, str(rec.get("content") or ""))
+                penalty = structural_penalty(admit_combined_q, str(rec.get("content") or ""))
                 penalty_factor = 1.0 if penalty == 0 else (0.35 if penalty == 1 else 0.15)
                 fused_scores[hit.child_chunk_id] += weight * penalty_factor / (8.0 + hit.rank)
         ranked_ids = [
             chunk_id
             for chunk_id, _score in sorted(fused_scores.items(), key=lambda item: (-item[1], item[0]))
         ][:_HITS_PER_MANUAL]
-        rows = self._rows(key, ranked_ids + self._continuation_chunks(key, ranked_ids, combined_q), fused_scores)
-        per_manual_limit = _MAX_SELECTED_PER_MANUAL if len(subqueries) >= 3 else _SELECTED_PER_MANUAL
+        rows = self._rows(key, ranked_ids + self._continuation_chunks(key, ranked_ids, admit_combined_q), fused_scores)
+        if incoming_by_id:
+            for row in rows:
+                cid = str(row.get("child_chunk_id") or "")
+                if cid in incoming_by_id:
+                    row["content"] = incoming_by_id[cid]
+        per_manual_limit = (
+            _MAX_SELECTED_PER_MANUAL
+            if (len(subqueries) >= 2 or self._is_fine_grained_manual(key))
+            else _SELECTED_PER_MANUAL
+        )
+        payload_chunks = []
+        for row in rows + same_document:
+            cid = str(row.get("child_chunk_id") or row.get("chunk_id") or "")
+            item = {**row, "content": _search_text(str(row.get("content") or ""))}
+            if rerank_scores and cid in rerank_scores:
+                item["rerank_score"] = rerank_scores[cid]
+            payload_chunks.append(item)
         decision = select_evidence(
-            combined_q,
-            {"data": {"chunks": [
-                {**row, "content": _search_text(str(row.get("content") or ""))}
-                for row in rows + same_document
-            ]}},
+            admit_combined_q,
+            {"data": {"chunks": payload_chunks}},
             limit=per_manual_limit,
             diversify=True,
         )

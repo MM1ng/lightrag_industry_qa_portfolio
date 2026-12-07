@@ -63,6 +63,14 @@ _ALLOWED_QUERY_KEYS = frozenset(
         "structured_citation_output_enabled",
     }
 )
+_OPTIONAL_QUERY_KEYS = frozenset(
+    {
+        "procedure_retrieval_enabled",
+        "toc_penalty_enabled",
+        "bm25_doc_prefix_enabled",
+        "procedure_max_linked_pages",
+    }
+)
 
 
 class GenerationConfigIntegrityError(AppError):
@@ -97,6 +105,15 @@ def _normalize_parser_pipeline(raw: str | None) -> str:
     raise ValueError(f"unsupported parser_pipeline: {raw!r}")
 
 
+def _validate_procedure_max_linked_pages(raw_val: Any) -> int:
+    if isinstance(raw_val, bool):
+        raise ValueError("procedure_max_linked_pages cannot be boolean")
+    val = int(raw_val)
+    if not 1 <= val <= 5:
+        raise ValueError("procedure_max_linked_pages must be between 1 and 5")
+    return val
+
+
 def validate_config_snapshot(raw: Mapping[str, Any]) -> dict[str, Any]:
     """Validate and canonicalize a GenerationConfigSnapshot dict against the Stage 2 allowlist."""
     if not isinstance(raw, Mapping):
@@ -118,7 +135,8 @@ def validate_config_snapshot(raw: Mapping[str, Any]) -> dict[str, Any]:
         ("embedding", embedding, _ALLOWED_EMBEDDING_KEYS),
         ("query", query, _ALLOWED_QUERY_KEYS),
     ):
-        unknown = set(section.keys()) - allowed
+        optional = _OPTIONAL_QUERY_KEYS if name == "query" else frozenset()
+        unknown = set(section.keys()) - (allowed | optional)
         if unknown:
             raise ValueError(f"unknown keys in config_snapshot.{name}: {sorted(unknown)}")
         missing = allowed - set(section.keys())
@@ -186,6 +204,30 @@ def validate_config_snapshot(raw: Mapping[str, Any]) -> dict[str, Any]:
             "coverage_aware_selection_enabled": bool(query["coverage_aware_selection_enabled"]),
             "partial_generation_enabled": bool(query["partial_generation_enabled"]),
             "structured_citation_output_enabled": bool(query["structured_citation_output_enabled"]),
+            **(
+                {"procedure_retrieval_enabled": bool(query["procedure_retrieval_enabled"])}
+                if "procedure_retrieval_enabled" in query
+                else {}
+            ),
+            **(
+                {"toc_penalty_enabled": bool(query["toc_penalty_enabled"])}
+                if "toc_penalty_enabled" in query
+                else {}
+            ),
+            **(
+                {"bm25_doc_prefix_enabled": bool(query["bm25_doc_prefix_enabled"])}
+                if "bm25_doc_prefix_enabled" in query
+                else {}
+            ),
+            **(
+                {
+                    "procedure_max_linked_pages": _validate_procedure_max_linked_pages(
+                        query["procedure_max_linked_pages"]
+                    )
+                }
+                if "procedure_max_linked_pages" in query
+                else {}
+            ),
         },
     }
 
@@ -265,6 +307,16 @@ def build_candidate_config_snapshot(
             "structured_citation_output_enabled": bool(base_settings.structured_citation_output_enabled),
         },
     }
+    if base_settings.procedure_retrieval_enabled:
+        snapshot["query"]["procedure_retrieval_enabled"] = True
+        if base_settings.procedure_max_linked_pages != 2:
+            snapshot["query"]["procedure_max_linked_pages"] = int(
+                base_settings.procedure_max_linked_pages
+            )
+    if base_settings.toc_penalty_enabled:
+        snapshot["query"]["toc_penalty_enabled"] = True
+    if base_settings.bm25_doc_prefix_enabled:
+        snapshot["query"]["bm25_doc_prefix_enabled"] = True
 
     if candidate_override:
         if not isinstance(candidate_override, Mapping):

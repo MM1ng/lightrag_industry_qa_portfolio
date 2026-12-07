@@ -229,12 +229,19 @@ class RetrievalExecutionTrace:
     rewrite_reason: str = "none"
     rewrite_failure_reason: str | None = None
     rewrite_version: str | None = None
+    rewrite_search_query: str | None = None
+    rewrite_intent: str | None = None
+    rewrite_target_products: tuple[str, ...] = ()
+    rerank_mode: str = "always"
+    rerank_trigger_reason: str | None = None
+    serving_policy_fingerprint: str | None = None
 
     def with_query_rewrite(
         self, result: QueryRewriteResult, *, retrieval_query: str | None = None
     ) -> RetrievalExecutionTrace:
-        retrieval_query = retrieval_query or self.normalized_query
-        if retrieval_query != self.normalized_query:
+        expected_retrieval = self.retrieval_query or self.normalized_query
+        retrieval_query = retrieval_query or expected_retrieval
+        if retrieval_query != expected_retrieval:
             raise ValueError(
                 "retrieval_query must equal the normalized query sent to the backend"
             )
@@ -257,6 +264,9 @@ class RetrievalExecutionTrace:
             rewrite_reason=result.rewrite_reason,
             rewrite_failure_reason=result.failure_reason,
             rewrite_version=result.to_trace()["rewrite_version"],
+            rewrite_search_query=result.search_query,
+            rewrite_intent=result.intent,
+            rewrite_target_products=result.target_products,
         )
 
     def with_document_ids(self, document_ids: Mapping[str, str]) -> RetrievalExecutionTrace:
@@ -291,6 +301,9 @@ class RetrievalExecutionTrace:
             "rewrite_reason": self.rewrite_reason,
             "rewrite_failure_reason": self.rewrite_failure_reason,
             "rewrite_version": self.rewrite_version,
+            "rewrite_search_query": self.rewrite_search_query,
+            "rewrite_intent": self.rewrite_intent,
+            "rewrite_target_products": list(self.rewrite_target_products),
             "retrieval_config": dict(self.retrieval_config),
             "initial_results": [item.to_payload() for item in self.initial_results],
             "rerank_applied": self.rerank_applied,
@@ -301,13 +314,16 @@ class RetrievalExecutionTrace:
             "normalization_ms": self.normalization_ms,
             "retrieval_ms": self.retrieval_ms,
             "rerank_ms": self.rerank_ms,
+            "evidence_selection_ms": self.evidence_selection_ms,
             "rerank_enabled": self.rerank_enabled,
+            "rerank_mode": self.rerank_mode,
+            "rerank_trigger_reason": self.rerank_trigger_reason,
             "rerank_provider": self.rerank_provider,
             "rerank_latency_ms": self.rerank_latency_ms,
             "rerank_candidate_count": self.rerank_candidate_count,
             "rerank_final_count": self.rerank_final_count,
             "rerank_fallback_reason": self.rerank_fallback_reason,
-            "evidence_selection_ms": self.evidence_selection_ms,
+            "serving_policy_fingerprint": self.serving_policy_fingerprint,
             "feature_flags": dict(self.feature_flags),
             "detected_model": self.detected_model,
             "detected_component": self.detected_component,

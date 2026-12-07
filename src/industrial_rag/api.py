@@ -130,9 +130,14 @@ class HistoryMessage(BaseModel):
     content: HistoryContent
 
 
+RetrievalMode = Literal["mix", "hybrid", "local", "global", "naive"]
+
+
 class QueryRequest(BaseModel):
     query: QueryText
     history: list[HistoryMessage] = Field(default_factory=list, max_length=10)
+    enable_thinking: bool | None = None
+    retrieval_mode: RetrievalMode | None = None
 
 
 class CitationResponse(BaseModel):
@@ -234,6 +239,9 @@ def _log_query_rewrite_diagnostic(
         "rewrite_failure_reason",
         "failure_reason",
         "rewrite_version",
+        "rewrite_search_query",
+        "rewrite_intent",
+        "rewrite_target_products",
     }
     diagnostic = {
         "request_id": request_id,
@@ -644,6 +652,7 @@ class QueryRequestV2(BaseModel):
     query: QueryText
     history: list[HistoryMessage] = Field(default_factory=list, max_length=10)
     knowledge_base_id: str | None = Field(default=None, max_length=64)
+    enable_thinking: bool | None = None
 
 
 def _query_schema(history: list[dict[str, str]]) -> dict[str, object]:
@@ -1555,7 +1564,7 @@ def create_app(
         try:
             result, latency_seconds = runtime.query(
                 payload.query,
-                mode="mix",
+                mode=payload.retrieval_mode or "mix",
                 timeout=180.0,
             )
         except Exception as error:
@@ -1704,6 +1713,8 @@ def create_app(
                         kb_id,
                         payload.query,
                         history=[item.model_dump() for item in payload.history],
+                        enable_thinking=payload.enable_thinking,
+                        retrieval_mode=payload.retrieval_mode,
                         on_delta=on_delta,
                     )
                 else:
@@ -1715,6 +1726,8 @@ def create_app(
                         disable_llm_cache=(
                             request.headers.get("x-validation-disable-llm-cache") == "1"
                         ),
+                        enable_thinking=payload.enable_thinking,
+                        retrieval_mode=payload.retrieval_mode,
                         on_delta=on_delta,
                     )
         except AppError as error:
