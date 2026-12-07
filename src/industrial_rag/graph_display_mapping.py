@@ -154,8 +154,11 @@ _INFERRED_TYPE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "installation", "installing", "assembly", "disassembly", "removal",
             "maintenance", "repair", "startup", "start-up", "shutdown", "flush",
             "alignment", "commissioning", "procedure", "inspection",
+            "test", "testing", "verification", "certification", "management",
+            "monitoring", "deployment", "backup",
             "安装", "拆卸", "维护", "检修", "启动", "停机", "冲洗", "对中",
             "调试", "检查", "步骤", "程序",
+            "测试", "验证", "认证", "管理", "运维", "部署", "监控",
         ),
     ),
     (
@@ -167,10 +170,25 @@ _INFERRED_TYPE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "key", "bushing", "sleeve", "plate", "cover", "flange", "guard",
             "plug", "fastener", "locknut", "foundation", "indicator", "filter",
             "strainer", "impeller clearance",
+            "gpu", "cpu", "processor", "memory", "dimm", "ddr5", "ddr4", "nvme",
+            "ssd", "sas", "sata", "pcie", "ocp", "psu", "power supply", "fan",
+            "cold plate", "manifold", "cdu", "coolant", "quick disconnect",
+            "raid", "nic", "chipset", "pch", "module", "accelerator",
             "机械密封", "密封", "叶轮", "轴承", "泵轴", "轴", "泵壳", "蜗壳",
             "填料", "压盖", "联轴器", "电机", "底座", "基础", "垫片", "垫圈",
             "O 型圈", "阀门", "截断装置", "管道", "管路", "螺栓", "螺母",
             "键", "衬套", "法兰", "防护罩", "堵头", "紧固件", "千分表", "过滤器",
+            "处理器", "内存", "硬盘", "存储", "电源", "风扇", "冷板", "液冷",
+            "网卡", "芯片组", "模组", "加速卡",
+        ),
+    ),
+    (
+        "artifact",
+        (
+            "fusionserver", "fusionone", "fusionpod", "fusiondirector", "fusionos",
+            "ibmc", "server", "cabinet", "rack", "cluster", "chassis", "software",
+            "platform", "solution", "os",
+            "服务器", "机柜", "机架", "集群", "整机", "解决方案", "软件", "平台", "系统",
         ),
     ),
     (
@@ -179,8 +197,11 @@ _INFERRED_TYPE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "temperature", "pressure", "flow", "speed", "rpm", "torque",
             "viscosity", "npsh", "clearance", "dimension", "weight", "capacity",
             "head", "limit", "rate", "ratio",
+            "power", "tdp", "bandwidth", "latency", "efficiency", "pue",
+            "redundancy", "reliability",
             "温度", "压力", "流量", "转速", "扭矩", "粘度", "间隙", "尺寸",
             "重量", "扬程", "上限", "下限", "限值", "参数",
+            "算力", "功耗", "功率", "能效", "冗余", "可靠性", "带宽",
         ),
     ),
     (
@@ -196,7 +217,9 @@ _INFERRED_TYPE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
         (
             "desmi", "summit", "company", "manufacturer", "supplier", "vendor",
             "customer", "department", "warranty",
+            "xfusion", "intel", "nvidia", "supermicro",
             "公司", "制造商", "供应商", "客户", "部门", "质保",
+            "超聚变", "英特尔", "英伟达",
         ),
     ),
     (
@@ -204,7 +227,9 @@ _INFERRED_TYPE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
         (
             "manual", "catalog", "catalogue", "datasheet", "drawing", "figure",
             "table", "chart", "section", "chapter", "page", "nameplate",
+            "white paper", "whitepaper", "specification", "brochure",
             "手册", "目录", "样本", "图纸", "图", "表", "章节", "页", "铭牌",
+            "白皮书", "规格书", "说明书", "彩页",
         ),
     ),
 )

@@ -679,7 +679,7 @@ _PUBLIC_DOCUMENT_SOURCE_SUFFIXES: tuple[str, ...] = ("/source", "/source-file")
 
 _KB_ROUTE_PREFIX = "/v1/knowledge-bases/"
 # Graph reads are knowledge-base scoped: /v1/knowledge-bases/{kb_id}/graph/{leaf}
-_PUBLIC_GRAPH_LEAVES = frozenset({"overview", "neighborhood", "native"})
+_PUBLIC_GRAPH_LEAVES = frozenset({"overview", "neighborhood", "native", "explore"})
 
 # Reachable without credentials even when no API keys are configured, so that
 # container/platform health probes keep working in a fail-closed deployment.

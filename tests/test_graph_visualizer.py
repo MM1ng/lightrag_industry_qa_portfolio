@@ -602,3 +602,20 @@ def test_detail_panel_writes_text_not_html() -> None:
 
     assert "innerHTML" not in html.split("industrial-rag:detail-panel")[-1]
     assert "textContent" in html
+
+
+def test_build_explore_subgraph_supports_large_limits_and_full_graph() -> None:
+    graph = nx.Graph()
+    for idx in range(260):
+        graph.add_node(f"N{idx}", entity_id=f"Entity-{idx}", entity_type="artifact")
+        if idx > 0:
+            graph.add_edge("N0", f"N{idx}", keywords="connects")
+
+    partial = gv.build_explore_subgraph(graph, limit=200)
+    assert partial.number_of_nodes() == 200
+    assert partial.number_of_edges() == 199
+
+    full = gv.build_explore_subgraph(graph, limit=0)
+    assert full.number_of_nodes() == 260
+    assert full.number_of_edges() == 259
+    assert gv.build_explore_subgraph(nx.Graph(), limit=0).number_of_nodes() == 0

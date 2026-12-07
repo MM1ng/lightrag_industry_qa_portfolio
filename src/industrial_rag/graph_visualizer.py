@@ -27,6 +27,7 @@ _WS_RE = re.compile(r"\s+")
 GRAPHML_FILENAME = "graph_chunk_entity_relation.graphml"
 DEFAULT_OVERVIEW_LIMIT = 50
 MAX_OVERVIEW_LIMIT = 150
+MAX_EXPLORE_LIMIT = 5000
 MAX_NEIGHBORHOOD_NODES = 100
 MIN_NODE_SIZE = 12
 MAX_NODE_SIZE = 48
@@ -349,6 +350,22 @@ def build_overview_subgraph(graph: nx.Graph, *, limit: int = DEFAULT_OVERVIEW_LI
     if graph.number_of_nodes() == 0:
         return graph.__class__()
     capped = max(1, min(int(limit), MAX_OVERVIEW_LIMIT))
+    ranked = sorted(graph.nodes(), key=lambda n: _degree_rank_key(graph, n))
+    selected = ranked[: min(capped, len(ranked))]
+    return graph.subgraph(selected).copy()
+
+
+def build_explore_subgraph(graph: nx.Graph, *, limit: int = 80) -> nx.Graph:
+    """Build subgraph for 2D/3D/table exploration; limit <= 0 returns the full graph (up to MAX_EXPLORE_LIMIT)."""
+    if graph.number_of_nodes() == 0:
+        return graph.__class__()
+    requested = int(limit)
+    if requested <= 0:
+        if graph.number_of_nodes() <= MAX_EXPLORE_LIMIT:
+            return graph.copy()
+        ranked = sorted(graph.nodes(), key=lambda n: _degree_rank_key(graph, n))
+        return graph.subgraph(ranked[:MAX_EXPLORE_LIMIT]).copy()
+    capped = min(requested, MAX_EXPLORE_LIMIT)
     ranked = sorted(graph.nodes(), key=lambda n: _degree_rank_key(graph, n))
     selected = ranked[: min(capped, len(ranked))]
     return graph.subgraph(selected).copy()

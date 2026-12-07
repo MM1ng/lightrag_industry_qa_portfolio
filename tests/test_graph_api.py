@@ -260,3 +260,112 @@ def test_graph_overview_returns_404_when_qdrant_graph_is_empty(tmp_path: Path, m
 
     assert response.status_code == 404
     assert response.json()["code"] == "graph_not_found"
+
+
+def test_graph_explore_overview_and_neighborhood_return_enriched_payload(tmp_path: Path):
+    storage = tmp_path / "explore-storage"
+    storage.mkdir(parents=True, exist_ok=True)
+    graph = nx.Graph()
+    graph.add_node(
+        "G8600",
+        entity_id="FusionServer G8600 V7",
+        entity_type="UNKNOWN",
+        description="旗舰 AI 服务器",
+    )
+    graph.add_node(
+        "GPU",
+        entity_id="GPU",
+        entity_type="UNKNOWN",
+        description="支持 8 GPU 加速模组",
+    )
+    graph.add_node(
+        "Power",
+        entity_id="3000W Titanium PSU",
+        entity_type="UNKNOWN",
+        description="钛金热插拔电源模块",
+    )
+    graph.add_edge(
+        "G8600",
+        "GPU",
+        keywords="supports",
+        description="G8600 V7 支持 8 GPU 模组",
+        weight=2.5,
+    )
+    graph.add_edge("GPU", "Power", keywords="powered_by", description="GPU 由电源模块供电")
+    nx.write_graphml(graph, storage / GRAPHML)
+
+    kb_id = seed_knowledge_base(workspace=storage)
+    app = create_app(
+        settings=Settings(api_key="offline-test-key", working_dir=storage),
+        runtime_factory=lambda _: _Runtime(),
+    )
+    with TestClient(app) as client:
+        overview = client.get(f"/v1/knowledge-bases/{kb_id}/graph/explore?limit=2")
+        neighborhood = client.get(
+            f"/v1/knowledge-bases/{kb_id}/graph/explore",
+            params={"query": "GPU", "hops": 1},
+        )
+        missing = client.get(
+            f"/v1/knowledge-bases/{kb_id}/graph/explore",
+            params={"query": "NonExistentEntity", "hops": 1},
+        )
+
+    assert overview.status_code == 200
+    ov = overview.json()
+    assert len(ov["nodes"]) == 2
+    assert ov["stats"]["total_node_count"] == 3
+    assert ov["stats"]["total_edge_count"] == 2
+    assert ov["stats"]["mode"] == "overview"
+    assert {"id", "label", "type", "x", "y", "degree", "description", "color"} <= set(ov["nodes"][0])
+    assert any(node["type"] == "部件(推断)" and node["color"].startswith("#") for node in ov["nodes"])
+
+    assert neighborhood.status_code == 200
+    nb = neighborhood.json()
+    assert nb["stats"]["mode"] == "neighborhood"
+    assert nb["stats"]["center_node_id"] == "GPU"
+    assert nb["stats"]["node_count"] == 3
+    assert any(edge["weight"] == 2.5 and "G8600 V7 支持" in edge["description"] for edge in nb["edges"])
+
+    assert missing.status_code == 200
+    assert missing.json()["stats"]["node_count"] == 0
+    assert missing.json()["stats"]["center_node_id"] is None
+
+
+def test_graph_explore_limit_zero_returns_full_graph_and_fast_layout(tmp_path: Path):
+    storage = tmp_path / "full-explore-storage"
+    storage.mkdir(parents=True, exist_ok=True)
+    graph = nx.Graph()
+    for idx in range(340):
+        graph.add_node(
+            f"Node{idx}",
+            entity_id=f"Device {idx}",
+            entity_type="UNKNOWN",
+            description=f"Component {idx}",
+        )
+        if idx > 0:
+            graph.add_edge("Node0", f"Node{idx}", keywords="links_to")
+    nx.write_graphml(graph, storage / GRAPHML)
+
+    kb_id = seed_knowledge_base(workspace=storage)
+    app = create_app(
+        settings=Settings(api_key="offline-test-key", working_dir=storage),
+        runtime_factory=lambda _: _Runtime(),
+    )
+    with TestClient(app) as client:
+        full_resp = client.get(f"/v1/knowledge-bases/{kb_id}/graph/explore?limit=0")
+        capped_resp = client.get(f"/v1/knowledge-bases/{kb_id}/graph/explore?limit=300")
+
+    assert full_resp.status_code == 200
+    full_json = full_resp.json()
+    assert full_json["stats"]["node_count"] == 340
+    assert full_json["stats"]["total_node_count"] == 340
+    assert full_json["stats"]["edge_count"] == 339
+    assert full_json["stats"]["total_edge_count"] == 339
+    assert len(full_json["nodes"]) == 340
+    assert len(full_json["edges"]) == 339
+    # Hub node stays at origin under golden spiral layout and every node gets finite coords
+    hub = next(n for n in full_json["nodes"] if n["id"] == "Node0")
+    assert hub["x"] == 0.0 and hub["y"] == 0.0
+
+    assert capped_resp.status_code == 200
+    assert capped_resp.json()["stats"]["node_count"] == 300
