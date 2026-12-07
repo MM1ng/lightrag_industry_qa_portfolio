@@ -101,7 +101,7 @@ onMounted(load)
             查看内容
           </RouterLink>
           <button type="button" class="select" @click="session.selectKnowledgeBase(kb.id)">
-            {{ session.activeKnowledgeBaseId === kb.id ? '当前手册' : '设为当前手册' }}
+            {{ session.activeKnowledgeBaseId === kb.id ? '当前知识库' : '设为当前知识库' }}
           </button>
         </div>
       </article>

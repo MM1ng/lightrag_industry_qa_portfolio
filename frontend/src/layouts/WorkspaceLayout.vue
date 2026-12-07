@@ -21,19 +21,19 @@ const isAdminPage = computed(() => Boolean(route.meta.requiresAdmin) || route.pa
 const activeManualName = computed(() => {
   const matched = session.knowledgeBases.find((kb) => kb.id === session.activeKnowledgeBaseId)
   if (matched) return matched.name
-  return session.knowledgeBaseListState === 'empty' ? '暂无手册' : '选择知识库'
+  return session.knowledgeBaseListState === 'empty' ? '暂无知识库' : '选择知识库'
 })
 const pageTitle = computed(() => {
   if (isAdminPage.value) return '知识库控制台'
   if (route.path === '/graph') return '知识图谱'
-  return '离心泵手册问答'
+  return '技术文档问答'
 })
 const statusLabel = computed(() => {
   if (session.apiReachability === 'loading' || session.knowledgeBaseListState === 'loading') return '服务检查中'
   if (session.apiReachability === 'unavailable') return '服务暂不可用'
   if (session.knowledgeBaseListState === 'error') return '知识库列表暂不可用'
-  if (session.knowledgeBaseListState === 'empty') return '没有可用手册'
-  if (session.activeKnowledgeBaseState === 'not_ready') return '当前手册未就绪'
+  if (session.knowledgeBaseListState === 'empty') return '没有可用知识库'
+  if (session.activeKnowledgeBaseState === 'not_ready') return '当前知识库未就绪'
   if (session.canQueryActiveKnowledgeBase) return 'API 就绪'
   return '请选择知识库'
 })
@@ -198,13 +198,13 @@ function leaveAdmin() {
           </svg>
         </span>
         <div class="brand-copy">
-          <strong>泵检</strong>
+          <strong>文档智库</strong>
           <small class="mono">LIGHTRAG STUDIO</small>
         </div>
       </div>
 
       <nav aria-label="主导航" @click="closeMobileNav">
-        <p class="nav-label">现场工具</p>
+        <p class="nav-label">工作台工具</p>
         <RouterLink to="/chat">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
@@ -291,7 +291,7 @@ function leaveAdmin() {
           </svg>
           <span>退出管理员模式</span>
         </button>
-        <small>只读证据 · 原文追溯 · 现场优先</small>
+        <small>只读证据 · 原文追溯 · 严控幻觉</small>
       </div>
     </aside>
 
@@ -332,7 +332,7 @@ function leaveAdmin() {
               <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
               <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
             </svg>
-            <label id="kb-picker-label" for="kb-picker-select" class="picker-label">当前手册</label>
+            <label id="kb-picker-label" for="kb-picker-select" class="picker-label">当前知识库</label>
             <span class="picker-select-wrap">
               <span class="picker-value" aria-hidden="true">{{ activeManualName }}</span>
               <svg class="picker-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -819,7 +819,7 @@ nav a.router-link-active .nav-icon {
     display: none;
   }
 
-  /* 移动端在视觉上隐藏标签文本，但保留可读 DOM，使 <select> 的可访问名称稳定为“当前手册” */
+  /* 移动端在视觉上隐藏标签文本，但保留可读 DOM，使 <select> 的可访问名称稳定为“当前知识库” */
   .picker-label {
     position: absolute;
     width: 1px;

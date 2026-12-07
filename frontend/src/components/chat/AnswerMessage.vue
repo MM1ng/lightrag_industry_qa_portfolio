@@ -47,7 +47,7 @@ const statusCopy: Record<string, string> = {
   safety_blocked: '安全拦截',
   failed: '查询失败',
   clarification_required: '需要澄清',
-  out_of_scope: '超出当前手册范围',
+  out_of_scope: '超出当前文档范围',
 }
 
 const statusTone: Record<string, string> = {
@@ -134,7 +134,7 @@ function handleBodyClick(event: MouseEvent) {
     <header class="card-header">
       <strong v-if="preview" class="answer-progress">
         <span class="progress-dot" aria-hidden="true" />
-        {{ preview.stage === 'retrieving' ? '正在检索手册' : '正在生成 · 引用待核验' }}
+        {{ preview.stage === 'retrieving' ? '正在检索文档' : '正在生成 · 引用待核验' }}
       </strong>
       <strong v-else class="status-pill">
         <span class="status-dot" aria-hidden="true" />
@@ -148,10 +148,10 @@ function handleBodyClick(event: MouseEvent) {
         {{ result.partial_reason }}
       </div>
       <div v-if="result.status === 'insufficient_evidence'" class="state-note">
-        当前手册没有足够证据支持可靠回答。可以换一种描述后再试。
+        当前文档库没有足够证据支持可靠回答。可以换一种描述后再试。
       </div>
       <div v-if="result.status === 'safety_blocked'" class="state-note">
-        这个问题涉及高风险操作，系统不会提供可能导致误操作的步骤。请按现场安全规程执行。
+        这个问题涉及高风险操作，系统不会提供可能导致误操作的步骤。请以官方安全规范和授权流程为准。
       </div>
     </template>
 

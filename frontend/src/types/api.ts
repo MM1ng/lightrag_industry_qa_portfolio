@@ -7,6 +7,8 @@ export type ApiStatus =
   | 'out_of_scope'
   | 'failed'
 
+export type RetrievalMode = 'mix' | 'hybrid' | 'local' | 'global' | 'naive'
+
 export interface ChatHistoryItem {
   role: 'user' | 'assistant'
   content: string

@@ -40,9 +40,9 @@ function search(value: string, nextHops: 1 | 2) {
       <div>
         <div class="graph-kicker mono">
           <span aria-hidden="true" />
-          手册工作台 <span aria-hidden="true">/</span> 知识图谱
+          文档工作台 <span aria-hidden="true">/</span> 知识图谱
         </div>
-        <h1>设备实体与故障关联图谱</h1>
+        <h1>产品实体与技术关系图谱</h1>
         <p>基于当前激活 Generation 的 GraphML 渲染；保留 LightRAG 原生只读交互，支持拖动、缩放与邻域检索。</p>
       </div>
       <svg class="graph-motif" viewBox="0 0 310 122" fill="none" aria-hidden="true">

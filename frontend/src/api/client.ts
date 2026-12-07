@@ -9,6 +9,7 @@ import type {
   KnowledgeBase,
   KnowledgeBaseDetail,
   QueryResult,
+  RetrievalMode,
   SpeechClip,
   TranscriptionResult,
   UpdateJob,
@@ -41,6 +42,8 @@ export type QueryStreamHandlers = {
   onStage?: (stage: string) => void
   onDelta?: (text: string) => void
   signal?: AbortSignal
+  enableThinking?: boolean
+  retrievalMode?: RetrievalMode
 }
 
 type QueryStreamEvent =
@@ -64,10 +67,23 @@ export class ApiClient {
     return this.request<{ status: string; service?: string }>('/health')
   }
 
-  async queryKnowledgeBase(kbId: string, question: string, history: ChatHistoryItem[]): Promise<QueryResult> {
+  async queryKnowledgeBase(
+    kbId: string,
+    question: string,
+    history: ChatHistoryItem[],
+    options?: { enableThinking?: boolean; retrievalMode?: RetrievalMode },
+  ): Promise<QueryResult> {
+    const payload: {
+      query: string
+      history: ChatHistoryItem[]
+      enable_thinking?: boolean
+      retrieval_mode?: RetrievalMode
+    } = { query: question, history }
+    if (options?.enableThinking !== undefined) payload.enable_thinking = options.enableThinking
+    if (options?.retrievalMode !== undefined) payload.retrieval_mode = options.retrievalMode
     const result = await this.request<QueryResult>(`/v1/knowledge-bases/${encodeURIComponent(kbId)}/query`, {
       method: 'POST',
-      body: JSON.stringify({ query: question, history }),
+      body: JSON.stringify(payload),
     })
     return projectPublicQueryResult(result)
   }
@@ -89,12 +105,24 @@ export class ApiClient {
     const token = this.tokenProvider()
     if (token) headers.set('Authorization', `Bearer ${token}`)
 
+    const bodyPayload: {
+      query: string
+      history: ChatHistoryItem[]
+      enable_thinking?: boolean
+      retrieval_mode?: RetrievalMode
+    } = {
+      query: question,
+      history,
+    }
+    if (handlers.enableThinking !== undefined) bodyPayload.enable_thinking = handlers.enableThinking
+    if (handlers.retrievalMode !== undefined) bodyPayload.retrieval_mode = handlers.retrievalMode
+
     let response: Response
     try {
       response = await fetch(`${this.baseUrl}/v1/knowledge-bases/${encodeURIComponent(kbId)}/query/stream`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ query: question, history }),
+        body: JSON.stringify(bodyPayload),
         signal: handlers.signal,
       })
     } catch (error) {

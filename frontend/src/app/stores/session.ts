@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import type { ApiStatus, KnowledgeBase, QueryResult } from '../../types/api'
+import type { ApiStatus, KnowledgeBase, QueryResult, RetrievalMode } from '../../types/api'
 
 export interface UserMessage {
   id: string
@@ -31,6 +31,8 @@ export const useSessionStore = defineStore('session', () => {
   const adminToken = ref<string | null>(null)
   const messages = ref<ChatMessage[]>([])
   const chatStatus = ref<'idle' | 'loading' | 'error'>('idle')
+  const enableThinking = ref(false)
+  const retrievalMode = ref<RetrievalMode>('mix')
 
   const hasAdminAccess = computed(() => role.value === 'admin' && Boolean(adminToken.value))
   const activeKnowledgeBase = computed(() => knowledgeBases.value.find((kb) => kb.id === activeKnowledgeBaseId.value) ?? null)
@@ -99,7 +101,7 @@ export const useSessionStore = defineStore('session', () => {
       .map((message) => ({ role: message.role, content: message.role === 'user' ? message.content : message.result.answer }))
   }
 
-  return { activeKnowledgeBaseId, knowledgeBases, apiReachability, knowledgeBaseListState, knowledgeBaseError, activeKnowledgeBase, activeKnowledgeBaseState, canQueryActiveKnowledgeBase, role, adminToken, messages, chatStatus, hasAdminAccess, setReadiness, enterAdminMode, leaveAdminMode, selectKnowledgeBase, clearChat, addUserMessage, addAssistantMessage, markFeedbackSubmitted, historyForQuery }
+  return { activeKnowledgeBaseId, knowledgeBases, apiReachability, knowledgeBaseListState, knowledgeBaseError, activeKnowledgeBase, activeKnowledgeBaseState, canQueryActiveKnowledgeBase, role, adminToken, messages, chatStatus, enableThinking, retrievalMode, hasAdminAccess, setReadiness, enterAdminMode, leaveAdminMode, selectKnowledgeBase, clearChat, addUserMessage, addAssistantMessage, markFeedbackSubmitted, historyForQuery }
 })
 
 function makeId() {

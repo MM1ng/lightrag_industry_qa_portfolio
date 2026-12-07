@@ -87,6 +87,8 @@ export function useChatAnswerStream() {
     try {
       const answer = await apiClient.queryKnowledgeBaseStream(kbId, question, history, {
         signal: request.signal,
+        enableThinking: session.enableThinking,
+        retrievalMode: session.retrievalMode,
         onStage(stage) {
           if (controller === request && stage === 'generating') updateProgress({ stage })
         },

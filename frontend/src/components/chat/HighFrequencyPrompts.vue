@@ -1,10 +1,60 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import { useSessionStore } from '../../app/stores/session'
+
 const emit = defineEmits<{ submit: [question: string] }>()
-const groups = [
+const session = useSessionStore()
+
+const activeKbName = computed(() => {
+  const matched = session.knowledgeBases.find((kb) => kb.id === session.activeKnowledgeBaseId)
+  return matched?.name ?? ''
+})
+
+const pumpGroups = [
   { title: '启动与停机', code: 'START / STOP', questions: ['离心泵启动前需要检查哪些项目？', '离心泵正常停机的操作步骤是什么？'] },
   { title: '故障排查', code: 'FAULT FINDING', questions: ['离心泵运行中振动突然增大怎么排查？', '离心泵不上液或流量不足有哪些原因？'] },
   { title: '维修安全', code: 'MAINTENANCE SAFETY', questions: ['离心泵检修前如何执行断电和泄压？', '拆卸泵体前有哪些安全注意事项？'] },
 ]
+
+const xfusionGroups = [
+  {
+    title: '规格与选型',
+    code: 'SPEC & CONFIG',
+    questions: [
+      'FusionServer 2288H V7 与 5288 V7 在存储扩展和定位上有什么区别？',
+      'FusionServer G8600 V7 支持哪些 GPU 型号与供电规格？',
+    ],
+  },
+  {
+    title: '液冷与融合',
+    code: 'LIQUID & HCI',
+    questions: [
+      '液冷方案对数据中心散热和可靠性有哪些设计要求？',
+      'FusionOne HCI 超融合架构包含哪些核心组件？',
+    ],
+  },
+  {
+    title: '管理与运维',
+    code: 'MANAGEMENT',
+    questions: [
+      'iBMC 智能管理系统提供哪些带外管理与故障诊断功能？',
+      'FusionDirector 如何实现集群级服务器智能运维？',
+    ],
+  },
+]
+
+const genericGroups = [
+  { title: '核心规格', code: 'SPECIFICATIONS', questions: ['当前知识库涵盖的主要产品型号与关键规格参数有哪些？', '不同型号在供电、散热和适用环境上有什么差异？'] },
+  { title: '架构与部署', code: 'ARCHITECTURE', questions: ['产品的系统架构包含哪些核心模块与组件？', '部署或安装时有哪些前置条件与操作注意事项？'] },
+  { title: '运维与安全', code: 'OPERATIONS', questions: ['日常巡检与故障排查支持哪些监控或诊断能力？', '系统在安全防护、冗余或可靠性方面有哪些设计？'] },
+]
+
+const groups = computed(() => {
+  const name = activeKbName.value
+  if (/(超聚变|xfusion|fusion|服务器|算力|白皮书)/i.test(name)) return xfusionGroups
+  if (!name || name === 'KB' || /(泵|pump|2196|desmi|summit)/i.test(name)) return pumpGroups
+  return genericGroups
+})
 </script>
 
 <template>

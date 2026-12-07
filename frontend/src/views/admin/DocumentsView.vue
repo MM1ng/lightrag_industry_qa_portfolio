@@ -74,7 +74,7 @@ onMounted(load)
       <div>
         <span class="eyebrow">ADMIN / DOCUMENTS</span>
         <h1>文档与更新</h1>
-        <p>当前手册中的原始文档和索引状态。</p>
+        <p>当前知识库中的原始文档和索引状态。</p>
       </div>
       <label class="upload">
         <input ref="fileInput" type="file" accept="application/pdf" :disabled="uploadBusy" @change="upload" />

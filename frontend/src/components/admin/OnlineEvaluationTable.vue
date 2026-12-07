@@ -49,7 +49,7 @@ const rootCauseOptions = [
   { value: 'answer_generation_failure', label: '生成错误 (answer_generation_failure)' },
   { value: 'citation_failure', label: '引用绑定问题 (citation_failure)' },
   { value: 'refusal_failure', label: '拒答策略失误 (refusal_failure)' },
-  { value: 'knowledge_gap', label: '手册未覆盖 (knowledge_gap)' },
+  { value: 'knowledge_gap', label: '文档未覆盖 (knowledge_gap)' },
   { value: 'question_unclear', label: '提问表述不清 (question_unclear)' },
   { value: 'unknown', label: '其他原因 (unknown)' },
 ]
@@ -272,7 +272,7 @@ function scoreBadgeClass(record: OnlineEvaluationRecord): string {
                     </p>
                     <div v-if="record.citations.length" class="chips">
                       <span v-for="(c, idx) in record.citations" :key="idx" class="chip mono">
-                        {{ c.document_name ?? c.source_file ?? '手册' }} p.{{ c.page ?? c.page_number ?? '?' }}
+                        {{ c.document_name ?? c.source_file ?? '文档' }} p.{{ c.page ?? c.page_number ?? '?' }}
                       </span>
                     </div>
                     <div v-if="record.retrieved_chunks.length" class="chunks">

@@ -51,14 +51,14 @@ watch([pending, () => session.messages.length], () => {
 }, { flush: 'post' })
 
 const isEmpty = computed(() => session.messages.length === 0)
-const activeManual = computed(() => session.knowledgeBases.find((kb) => kb.id === session.activeKnowledgeBaseId)?.name || '尚未选择手册')
+const activeManual = computed(() => session.knowledgeBases.find((kb) => kb.id === session.activeKnowledgeBaseId)?.name || '尚未选择知识库')
 const selectedEvidence = computed(() => session.messages.find((message): message is AssistantMessage => message.role === 'assistant' && message.id === selectedAssistantId.value)?.result.evidence ?? [])
 const readinessMessage = computed(() => {
   if (session.apiReachability === 'unavailable') return 'FastAPI 服务暂不可用。请确认服务已启动，然后重试。'
   if (session.knowledgeBaseListState === 'loading') return '正在读取知识库列表。'
   if (session.knowledgeBaseListState === 'error') return session.knowledgeBaseError || '知识库列表暂不可用。'
-  if (session.knowledgeBaseListState === 'empty') return session.hasAdminAccess ? '当前没有可用手册。请进入知识库管理上传文档。' : '当前没有可用手册，请联系管理员上传手册。'
-  if (session.activeKnowledgeBaseState === 'not_ready') return '当前手册尚未完成索引，暂时不能提问。'
+  if (session.knowledgeBaseListState === 'empty') return session.hasAdminAccess ? '当前没有可用知识库。请进入知识库管理上传文档。' : '当前没有可用知识库，请联系管理员上传技术文档。'
+  if (session.activeKnowledgeBaseState === 'not_ready') return '当前知识库尚未完成索引，暂时不能提问。'
   if (!session.activeKnowledgeBaseId) return '请先选择一个可用知识库。'
   return ''
 })
@@ -146,11 +146,11 @@ function handleFeedback(messageId: string, payload: { type: 'helpful' | 'unhelpf
       <header v-if="isEmpty" class="hero-intro">
         <div class="hero-pill">
           <span class="hero-dot" aria-hidden="true" />
-          <span>当前手册</span>
+          <span>当前知识库</span>
           <strong>{{ activeManual }}</strong>
         </div>
-        <h1>让工业手册<span class="hero-gradient">直接回答现场问题</span></h1>
-        <p>每条核心结论绑定原手册页码与段落核验，无可靠依据时主动拒答。</p>
+        <h1>让技术文档<span class="hero-gradient">直接回答产品与方案问题</span></h1>
+        <p>每条核心结论绑定原文档页码与段落核验，无可靠依据时主动拒答。</p>
       </header>
 
       <!-- 就绪度告警条 -->
@@ -159,7 +159,7 @@ function handleFeedback(messageId: string, payload: { type: 'helpful' | 'unhelpf
         class="readiness-panel"
         :class="{ danger: session.apiReachability === 'unavailable' || session.knowledgeBaseListState === 'error' }"
       >
-        <strong>{{ session.canQueryActiveKnowledgeBase ? '当前手册可查询' : '当前手册不可查询' }}</strong>
+        <strong>{{ session.canQueryActiveKnowledgeBase ? '当前知识库可查询' : '当前知识库不可查询' }}</strong>
         <p>{{ readinessMessage }}</p>
         <RouterLink v-if="session.hasAdminAccess && session.knowledgeBaseListState === 'empty'" to="/admin/knowledge-bases">
           进入知识库管理
@@ -197,7 +197,7 @@ function handleFeedback(messageId: string, payload: { type: 'helpful' | 'unhelpf
 
       <!-- Keep the live region mounted. Announce transitions instead of replaying every streamed fragment. -->
       <div class="chat-announcement" role="status">
-        {{ pending?.stage === 'retrieving' ? '正在检索手册' : pending ? '正在生成回答' : isEmpty ? '' : '本轮生成已结束' }}
+        {{ pending?.stage === 'retrieving' ? '正在检索文档' : pending ? '正在生成回答' : isEmpty ? '' : '本轮生成已结束' }}
       </div>
     </div>
 
@@ -215,20 +215,24 @@ function handleFeedback(messageId: string, payload: { type: 'helpful' | 'unhelpf
           :prefill="voicePrefill"
           :recording="recorder.state.value === 'recording'"
           :voice-notice="voiceNotice"
+          :enable-thinking="session.enableThinking"
+          :retrieval-mode="session.retrievalMode"
           @submit="submitQuestion"
           @stop="stopAnswer"
           @toggle-recording="toggleRecording"
+          @toggle-thinking="session.enableThinking = !session.enableThinking"
+          @update:retrieval-mode="session.retrievalMode = $event"
         />
 
         <aside v-if="isEmpty" class="empty-prompts" aria-label="常见问题">
           <div class="prompts-head">
             <span class="prompts-kicker mono">QUICK START</span>
-            <h2>高频现场问题</h2>
+            <h2>高频技术问题</h2>
           </div>
           <HighFrequencyPrompts @submit="handlePrompt" />
         </aside>
 
-        <p class="scope-note">当前范围：工业手册知识问答 · 只读图谱 · 管理功能需要单独验证</p>
+        <p class="scope-note">当前范围：产品技术文档问答 · 只读图谱 · 管理功能需要单独验证</p>
       </div>
     </div>
 

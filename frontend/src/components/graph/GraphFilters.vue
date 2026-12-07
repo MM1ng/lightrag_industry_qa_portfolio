@@ -1,13 +1,22 @@
 <script setup lang="ts">
-import { shallowRef } from 'vue'
+import { computed, shallowRef } from 'vue'
+import { useSessionStore } from '../../app/stores/session'
 
 const showNodeLabels = defineModel<boolean>('showNodeLabels', { required: true })
 const showEdgeLabels = defineModel<boolean>('showEdgeLabels', { required: true })
 const emit = defineEmits<{ overview: []; search: [query: string, hops: 1 | 2] }>()
 
+const session = useSessionStore()
 const query = shallowRef('')
 const hops = shallowRef<1 | 2>(1)
-const shortcuts = ['离心泵', '轴承', '机械密封', '振动']
+const shortcuts = computed(() => {
+  const matched = session.knowledgeBases.find((kb) => kb.id === session.activeKnowledgeBaseId)
+  const name = matched?.name ?? ''
+  if (/(超聚变|xfusion|fusion|服务器|算力|白皮书)/i.test(name)) {
+    return ['FusionServer', 'GPU', '液冷', 'iBMC']
+  }
+  return ['离心泵', '轴承', '机械密封', '振动']
+})
 
 function overview() {
   query.value = ''
@@ -31,7 +40,7 @@ function search(value = query.value) {
           <circle cx="10.5" cy="10.5" r="5.5" />
           <path d="m15 15 4 4" />
         </svg>
-        <input v-model="query" type="search" aria-label="搜索实体或现象" placeholder="搜索设备、部件或现象…" maxlength="200" />
+        <input v-model="query" type="search" aria-label="搜索实体或概念" placeholder="搜索产品型号、组件或技术概念…" maxlength="200" />
       </div>
       <button class="search-action" type="submit">搜索</button>
     </form>

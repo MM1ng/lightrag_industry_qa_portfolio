@@ -91,7 +91,7 @@ describe('WorkspaceLayout mobile drawer focus and picker label', () => {
     })
   })
 
-  it('keeps the knowledge base picker accessible name fixed to 当前手册', async () => {
+  it('keeps the knowledge base picker accessible name fixed to 当前知识库', async () => {
     const router = createTestRouter()
     await router.push('/chat')
     await router.isReady()
@@ -109,7 +109,7 @@ describe('WorkspaceLayout mobile drawer focus and picker label', () => {
 
     expect(select.getAttribute('aria-labelledby')).toBe('kb-picker-label')
     expect(select.closest('label')).toBeNull()
-    expect(label.textContent?.trim()).toBe('当前手册')
+    expect(label.textContent?.trim()).toBe('当前知识库')
     expect(visualValue.getAttribute('aria-hidden')).toBe('true')
     expect(select.selectedOptions[0]?.textContent?.trim()).toBe('Demo Bootstrap KB 2')
   })
