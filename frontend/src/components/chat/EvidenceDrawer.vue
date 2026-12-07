@@ -2,7 +2,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiClientError, apiClient } from '../../api/client'
 import { useSessionStore } from '../../app/stores/session'
+import { useI18n } from '../../i18n'
 import type { DocumentSource, Evidence } from '../../types/api'
+
+const { t } = useI18n()
 
 const props = defineProps<{ visible: boolean; evidence: Evidence[]; selectedCitationId: string | null }>()
 const emit = defineEmits<{ close: []; select: [citationId: string] }>()
@@ -60,7 +63,7 @@ async function loadSource() {
   }
   if (!canLookupSource.value || !session.activeKnowledgeBaseId || !selected.value.document_id) {
     sourceState.value = 'error'
-    sourceError.value = '当前无法打开原文，已保留引用摘录供核验。'
+    sourceError.value = t('drawer.sourceErrorDefault')
     return
   }
   const requestSeq = latestRequestSeq
@@ -84,12 +87,12 @@ async function loadSource() {
     if (requestSeq !== latestRequestSeq || controller.signal.aborted) return
     sourceState.value = 'error'
     if (cause instanceof ApiClientError) {
-      if (cause.code === 'SOURCE_DOCUMENT_NOT_FOUND') sourceError.value = '当前无法打开原文：文档不存在或已不可用。'
-      else if (cause.code === 'SOURCE_FORBIDDEN') sourceError.value = '当前无法打开原文：你没有权限查看此版本，或引用不属于当前知识库版本。'
-      else if (cause.code === 'SOURCE_PAGE_NOT_FOUND' || cause.code === 'SOURCE_PAGE_INVALID') sourceError.value = '当前无法打开原文：页码不存在。'
+      if (cause.code === 'SOURCE_DOCUMENT_NOT_FOUND') sourceError.value = t('drawer.sourceErrorNotFound')
+      else if (cause.code === 'SOURCE_FORBIDDEN') sourceError.value = t('drawer.sourceErrorForbidden')
+      else if (cause.code === 'SOURCE_PAGE_NOT_FOUND' || cause.code === 'SOURCE_PAGE_INVALID') sourceError.value = t('drawer.sourceErrorPage')
       else sourceError.value = cause.message
     } else {
-      sourceError.value = '当前无法打开原文，已保留引用摘录供核验。'
+      sourceError.value = t('drawer.sourceErrorDefault')
     }
   } finally {
     if (activeController === controller) {
@@ -113,48 +116,48 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div v-if="visible" class="drawer-layer">
-      <button type="button" class="drawer-backdrop" aria-label="关闭证据抽屉" @click="emit('close')" />
-      <aside class="evidence-drawer" aria-label="证据抽屉" role="dialog">
+      <button type="button" class="drawer-backdrop" :aria-label="t('drawer.closeBackdrop')" @click="emit('close')" />
+      <aside class="evidence-drawer" :aria-label="t('drawer.aria')" role="dialog">
         <header class="drawer-header">
           <div>
-            <span class="drawer-kicker mono">EVIDENCE VERIFICATION</span>
-            <h2>核验原文</h2>
+            <span class="drawer-kicker mono">{{ t('drawer.kicker') }}</span>
+            <h2>{{ t('drawer.title') }}</h2>
           </div>
           <div class="header-actions">
-            <span v-if="selected" class="header-page mono">第 {{ selected.page }} 页</span>
-            <button type="button" class="close" aria-label="关闭" @click="emit('close')">×</button>
+            <span v-if="selected" class="header-page mono">{{ t('drawer.pageBadge', { page: selected.page }) }}</span>
+            <button type="button" class="close" :aria-label="t('drawer.close')" @click="emit('close')">×</button>
           </div>
         </header>
 
         <div class="drawer-main">
           <div v-if="selected" class="evidence-content">
             <div class="evidence-badges">
-              <span class="relevance">{{ selected.relevance_label || '核心依据' }}</span>
+              <span class="relevance">{{ selected.relevance_label || t('drawer.relevanceDefault') }}</span>
               <span v-if="selected.section_path?.length" class="page-chip">{{ selected.section_path.join(' / ') }}</span>
             </div>
 
             <h3>{{ selected.document_name }}</h3>
             <p class="page-label">
-              第 {{ selected.page }} 页
+              {{ t('drawer.pageBadge', { page: selected.page }) }}
             </p>
             <p v-if="source?.generation_id || source?.document_version" class="page-label mono">
-              版本 {{ source?.generation_id || selected.generation_id || '当前' }} · 文档版本 {{ source?.document_version ?? '—' }}
+              {{ t('drawer.versionMeta', { gen: source?.generation_id || selected.generation_id || t('drawer.currentVersion'), docVer: source?.document_version ?? '—' }) }}
             </p>
 
-            <blockquote>{{ selected.excerpt || '当前引用没有可展示的片段。' }}</blockquote>
+            <blockquote>{{ selected.excerpt || t('drawer.noExcerpt') }}</blockquote>
 
             <div class="source-panel" :class="`source-panel--${sourceState}`">
-              <div v-if="sourceState === 'loading'">正在打开原文上下文…</div>
+              <div v-if="sourceState === 'loading'">{{ t('drawer.loadingSource') }}</div>
               <div v-else-if="sourceState === 'success' && source" class="source-result">
-                <strong>{{ source.source_available ? '原文可打开' : '当前无法打开原文' }}</strong>
-                <p v-if="source.page_context" class="page-context" aria-label="页面上下文">
+                <strong>{{ source.source_available ? t('drawer.sourceAvailable') : t('drawer.sourceUnavailable') }}</strong>
+                <p v-if="source.page_context" class="page-context" :aria-label="t('drawer.pageContextAria')">
                   <template v-for="(segment, index) in contextSegments" :key="`${segment.text}-${index}`">
                     <mark v-if="segment.highlighted" class="source-highlight">{{ segment.text }}</mark>
                     <span v-else>{{ segment.text }}</span>
                   </template>
                 </p>
                 <p v-else-if="source.unavailable_reason">{{ source.unavailable_reason }}</p>
-                <p v-else>当前页面没有可展示的前后文，已保留引用摘录。</p>
+                <p v-else>{{ t('drawer.noPageContext') }}</p>
                 <a
                   v-if="source.source_available && source.source_url"
                   class="context-button"
@@ -162,18 +165,18 @@ onBeforeUnmount(() => {
                   target="_blank"
                   rel="noreferrer"
                 >
-                  打开原始 PDF <span>第 {{ source.page }} 页 ↗</span>
+                  {{ t('drawer.openPdf') }} <span>{{ t('drawer.openPdfPage', { page: source.page }) }}</span>
                 </a>
               </div>
               <div v-else class="source-result">
-                <strong>当前无法打开原文</strong>
-                <p>{{ sourceError || '已保留引用摘录供核验。' }}</p>
-                <button type="button" class="context-button" @click="loadSource">重试</button>
+                <strong>{{ t('drawer.sourceUnavailable') }}</strong>
+                <p>{{ sourceError || t('drawer.sourceFallback') }}</p>
+                <button type="button" class="context-button" @click="loadSource">{{ t('topbar.retry') }}</button>
               </div>
             </div>
 
             <div v-if="evidence.length > 1" class="evidence-switch">
-              <span>同一回答中的依据</span>
+              <span>{{ t('drawer.sameAnswerEvidence') }}</span>
               <button
                 v-for="item in evidence"
                 :key="item.evidence_id"
@@ -187,8 +190,8 @@ onBeforeUnmount(() => {
           </div>
 
           <div v-else class="drawer-empty">
-            <strong>没有可展示的证据</strong>
-            <p>这条回答没有绑定可核验片段。请换一种问法，或查看高频问题。</p>
+            <strong>{{ t('drawer.emptyTitle') }}</strong>
+            <p>{{ t('drawer.emptyDesc') }}</p>
           </div>
         </div>
       </aside>

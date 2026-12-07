@@ -1,15 +1,17 @@
 <script setup lang="ts">
+import { useI18n } from '../../i18n'
 import type { Citation } from '../../types/api'
 
 defineProps<{ citation: Citation; index: number }>()
 const emit = defineEmits<{ select: [citationId: string] }>()
+const { t } = useI18n()
 </script>
 
 <template>
   <button
     type="button"
     class="citation-tag"
-    :aria-label="`查看依据：${citation.document_name}，第 ${citation.page} 页`"
+    :aria-label="t('citation.aria', { doc: citation.document_name, page: citation.page })"
     @click="emit('select', citation.citation_id)"
   >
     <b class="mono">[{{ index + 1 }}]</b>

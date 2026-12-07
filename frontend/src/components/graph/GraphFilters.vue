@@ -1,22 +1,66 @@
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { useSessionStore } from '../../app/stores/session'
+import { useI18n } from '../../i18n'
+
+const { t, isEnglish } = useI18n()
+
+export type GraphViewMode = '2d' | '3d' | 'table' | 'native'
+
+const props = withDefaults(
+  defineProps<{
+    activeQuery?: string
+    activeHops?: 1 | 2
+  }>(),
+  {
+    activeQuery: '',
+    activeHops: 1,
+  },
+)
 
 const showNodeLabels = defineModel<boolean>('showNodeLabels', { required: true })
 const showEdgeLabels = defineModel<boolean>('showEdgeLabels', { required: true })
+const viewMode = defineModel<GraphViewMode>('viewMode', { default: '2d' })
+const limit = defineModel<number>('limit', { default: 80 })
 const emit = defineEmits<{ overview: []; search: [query: string, hops: 1 | 2] }>()
 
 const session = useSessionStore()
-const query = shallowRef('')
-const hops = shallowRef<1 | 2>(1)
+const query = shallowRef(props.activeQuery)
+const hops = shallowRef<1 | 2>(props.activeHops)
+
+watch(
+  () => props.activeQuery,
+  (val) => {
+    query.value = val
+  },
+)
+
+watch(
+  () => props.activeHops,
+  (val) => {
+    hops.value = val
+  },
+)
+
 const shortcuts = computed(() => {
   const matched = session.knowledgeBases.find((kb) => kb.id === session.activeKnowledgeBaseId)
   const name = matched?.name ?? ''
-  if (/(超聚变|xfusion|fusion|服务器|算力|白皮书)/i.test(name)) {
-    return ['FusionServer', 'GPU', '液冷', 'iBMC']
+  if (/(超聚变|xfusion|fusion|服务器|算力|白皮书|g8600|2288)/i.test(name)) {
+    return isEnglish.value
+      ? ['FusionServer', 'GPU', 'Liquid Cooling', 'iBMC']
+      : ['FusionServer', 'GPU', '液冷', 'iBMC']
   }
-  return ['离心泵', '轴承', '机械密封', '振动']
+  return isEnglish.value
+    ? ['Centrifugal Pump', 'Bearing', 'Mechanical Seal', 'Vibration']
+    : ['离心泵', '轴承', '机械密封', '振动']
 })
+
+const viewModes = computed<Array<{ id: GraphViewMode; label: string }>>(() => [
+  { id: '2d', label: t('graph.mode2d') },
+  { id: '3d', label: t('graph.mode3d') },
+  { id: 'table', label: t('graph.modeTable') },
+  { id: 'native', label: t('graph.modeNative') },
+])
 
 function overview() {
   query.value = ''
@@ -34,23 +78,49 @@ function search(value = query.value) {
 
 <template>
   <div class="graph-tools">
-    <form class="search-tools" role="search" aria-label="搜索知识图谱" @submit.prevent="search()">
+    <form class="search-tools" role="search" :aria-label="t('graph.searchAria')" @submit.prevent="search()">
       <div class="search-field">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
           <circle cx="10.5" cy="10.5" r="5.5" />
           <path d="m15 15 4 4" />
         </svg>
-        <input v-model="query" type="search" aria-label="搜索实体或概念" placeholder="搜索产品型号、组件或技术概念…" maxlength="200" />
+        <input v-model="query" type="search" :aria-label="t('graph.searchInputAria')" :placeholder="t('graph.searchPlaceholder')" maxlength="200" />
       </div>
-      <button class="search-action" type="submit">搜索</button>
+      <button class="search-action" type="submit">{{ t('graph.searchBtn') }}</button>
     </form>
 
     <div class="view-tools">
+      <div class="mode-switch" role="group" :aria-label="t('graph.modeSwitchAria')">
+        <button
+          v-for="item in viewModes"
+          :key="item.id"
+          type="button"
+          class="mode-btn"
+          :class="{ active: viewMode === item.id }"
+          :aria-pressed="viewMode === item.id"
+          @click="viewMode = item.id"
+        >
+          {{ item.label }}
+        </button>
+      </div>
+
       <label class="hop-field">
-        <span>搜索范围</span>
+        <span>{{ t('graph.hopsLabel') }}</span>
         <select v-model="hops">
-          <option :value="1">1 跳</option>
-          <option :value="2">2 跳</option>
+          <option :value="1">{{ t('graph.hop1') }}</option>
+          <option :value="2">{{ t('graph.hop2') }}</option>
+        </select>
+      </label>
+
+      <label v-if="!props.activeQuery" class="hop-field">
+        <span>{{ t('graph.limitLabel') }}</span>
+        <select v-model.number="limit">
+          <option :value="50">50</option>
+          <option :value="80">80</option>
+          <option :value="150">150</option>
+          <option :value="300">300</option>
+          <option :value="500">500</option>
+          <option :value="0">{{ t('graph.limitAll') }}</option>
         </select>
       </label>
 
@@ -59,20 +129,20 @@ function search(value = query.value) {
           <path d="M9 4H4v5m11-5h5v5m0 6v5h-5M4 15v5h5" />
           <circle cx="12" cy="12" r="3" />
         </svg>
-        全局概览
+        {{ t('graph.overviewBtn') }}
       </button>
 
-      <details class="display-settings">
-        <summary>显示设置</summary>
+      <details v-if="viewMode !== 'table'" class="display-settings">
+        <summary>{{ t('graph.displaySettings') }}</summary>
         <div class="label-options">
-          <label><input v-model="showNodeLabels" type="checkbox" /> 节点标签</label>
-          <label><input v-model="showEdgeLabels" type="checkbox" /> 关系标签</label>
+          <label><input v-model="showNodeLabels" type="checkbox" /> {{ t('graph.showNodeLabels') }}</label>
+          <label><input v-model="showEdgeLabels" type="checkbox" /> {{ t('graph.showEdgeLabels') }}</label>
         </div>
       </details>
     </div>
 
     <div class="shortcuts">
-      <span>常用实体：</span>
+      <span>{{ t('graph.shortcutsLabel') }}</span>
       <button v-for="shortcut in shortcuts" :key="shortcut" type="button" @click="search(shortcut)">
         {{ shortcut }}
       </button>
@@ -94,7 +164,7 @@ function search(value = query.value) {
 
 .search-tools {
   display: grid;
-  flex: 1 1 320px;
+  flex: 1 1 280px;
   min-inline-size: 0;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
@@ -155,6 +225,33 @@ function search(value = query.value) {
   flex-wrap: wrap;
 }
 
+.mode-switch {
+  display: inline-flex;
+  padding: 3px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+}
+
+.mode-btn {
+  min-block-size: 30px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--color-ink-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.mode-btn.active {
+  background: var(--color-brand-gradient);
+  color: #ffffff;
+}
+
 .hop-field {
   display: flex;
   gap: 6px;
@@ -188,6 +285,7 @@ function search(value = query.value) {
   border-radius: var(--radius-control);
   font-size: 13px;
   font-weight: 600;
+  cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, filter 0.15s ease;
 }
 
@@ -221,7 +319,6 @@ function search(value = query.value) {
 .display-settings summary {
   background: var(--color-surface);
   color: var(--color-ink-secondary);
-  cursor: pointer;
   list-style: none;
 }
 
@@ -273,6 +370,7 @@ function search(value = query.value) {
   color: var(--color-brand);
   font-size: 12px;
   font-weight: 600;
+  cursor: pointer;
   transition: background-color 0.14s ease, color 0.14s ease;
 }
 
@@ -280,7 +378,7 @@ function search(value = query.value) {
   background: var(--color-brand-soft-hover);
 }
 
-@container graph-tools (inline-size < 420px) {
+@container graph-tools (inline-size < 460px) {
   .view-tools {
     flex: 0 0 100%;
   }

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useI18n } from '../../i18n'
 import type { GenerationSummary } from '../../types/api'
 
 const props = defineProps<{ generation: GenerationSummary }>()
+const { t } = useI18n()
 const stages = ['Candidate', 'Validation', 'Promote', 'Active'] as const
 const stageState = computed(() => {
   const status = props.generation.status.toLowerCase()
@@ -15,15 +17,15 @@ const stageState = computed(() => {
 </script>
 
 <template>
-  <ol class="timeline" aria-label="Generation 生命周期阶段">
+  <ol class="timeline" :aria-label="t('genTimeline.aria')">
     <li v-for="stage in stages" :key="stage" :class="`timeline-step timeline-step--${stageState[stage]}`">
       <span class="marker" aria-hidden="true">
         {{ stageState[stage] === 'done' ? '✓' : stageState[stage] === 'failed' ? '!' : stageState[stage] === 'current' ? '●' : '·' }}
       </span>
       <span class="stage-copy">
         <strong>{{ stage }}</strong>
-        <small v-if="stage === 'Validation' && stageState[stage] === 'current'">需要验证</small>
-        <small v-else-if="stage === 'Active' && stageState[stage] === 'current'">线上版本</small>
+        <small v-if="stage === 'Validation' && stageState[stage] === 'current'">{{ t('genTimeline.needValidation') }}</small>
+        <small v-else-if="stage === 'Active' && stageState[stage] === 'current'">{{ t('genTimeline.onlineVersion') }}</small>
       </span>
     </li>
   </ol>

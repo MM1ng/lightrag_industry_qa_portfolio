@@ -1,14 +1,16 @@
 <script setup lang="ts">
+import { useI18n } from '../../i18n'
 import type { DocumentSummary } from '../../types/api'
 
 defineProps<{ document: DocumentSummary }>()
 const emit = defineEmits<{ replace: [documentId: string]; delete: [documentId: string] }>()
+const { t } = useI18n()
 </script>
 
 <template>
   <div class="actions">
-    <button type="button" class="btn-replace" @click="emit('replace', document.id)">替换</button>
-    <button type="button" class="btn-delete" @click="emit('delete', document.id)">删除文档</button>
+    <button type="button" class="btn-replace" @click="emit('replace', document.id)">{{ t('docAction.replace') }}</button>
+    <button type="button" class="btn-delete" @click="emit('delete', document.id)">{{ t('docAction.delete') }}</button>
   </div>
 </template>
 

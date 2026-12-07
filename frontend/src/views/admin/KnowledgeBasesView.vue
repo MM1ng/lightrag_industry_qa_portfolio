@@ -2,7 +2,10 @@
 import { onMounted, ref } from 'vue'
 import { ApiClient, ApiClientError } from '../../api/client'
 import { useSessionStore } from '../../app/stores/session'
+import { useI18n } from '../../i18n'
 import type { KnowledgeBase, KnowledgeBaseDetail } from '../../types/api'
+
+const { t } = useI18n()
 
 const session = useSessionStore()
 const client = new ApiClient('', () => session.adminToken)
@@ -29,7 +32,7 @@ async function load() {
       loaded.filter((item): item is readonly [string, KnowledgeBaseDetail] => item !== null),
     )
   } catch (cause) {
-    error.value = cause instanceof ApiClientError ? cause.message : '知识库暂时无法读取。'
+    error.value = cause instanceof ApiClientError ? cause.message : t('adminKb.loadError')
   } finally {
     loading.value = false
   }
@@ -42,15 +45,15 @@ onMounted(load)
   <section class="admin-page">
     <div class="heading">
       <div>
-        <span class="eyebrow">ADMIN / KNOWLEDGE BASES</span>
-        <h1>知识库</h1>
-        <p>查看知识库状态、文档清单和索引规模；危险操作仍需要后端授权。</p>
+        <span class="eyebrow">{{ t('adminKb.eyebrow') }}</span>
+        <h1>{{ t('adminKb.title') }}</h1>
+        <p>{{ t('adminKb.desc') }}</p>
       </div>
-      <button type="button" class="refresh" @click="load">刷新列表</button>
+      <button type="button" class="refresh" @click="load">{{ t('adminKb.refresh') }}</button>
     </div>
 
     <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <div v-else-if="loading" class="empty" role="status">读取中…</div>
+    <div v-else-if="loading" class="empty" role="status">{{ t('adminKb.loading') }}</div>
 
     <div v-else class="kb-grid">
       <article
@@ -62,33 +65,33 @@ onMounted(load)
         <div class="card-body">
           <div class="card-top">
             <span class="status" :class="{ 'status--ready': kb.status === 'ready' }">{{ kb.status }}</span>
-            <span v-if="session.activeKnowledgeBaseId === kb.id" class="active-label">当前 Active</span>
+            <span v-if="session.activeKnowledgeBaseId === kb.id" class="active-label">{{ t('adminKb.activeBadge') }}</span>
             <span class="mono kb-id">{{ kb.id.slice(0, 8) }}</span>
           </div>
 
           <div>
             <h2>{{ kb.name }}</h2>
-            <p class="kb-desc">{{ kb.description || '未设置描述' }}</p>
+            <p class="kb-desc">{{ kb.description || t('adminKb.noDesc') }}</p>
           </div>
 
           <div class="metrics">
             <div>
               <b class="mono">{{ kb.document_count }}</b>
-              <span>文档</span>
+              <span>{{ t('adminKb.docsMetric') }}</span>
             </div>
             <div>
               <b class="mono">{{ kb.active_document_count ?? 0 }}</b>
-              <span>生效</span>
+              <span>{{ t('adminKb.activeDocsMetric') }}</span>
             </div>
             <div>
               <b class="mono">{{ kb.chunk_count ?? 0 }}</b>
-              <span>Chunks</span>
+              <span>{{ t('adminKb.chunksMetric') }}</span>
             </div>
           </div>
 
           <p class="generation-note">
             <span class="mono">Active Generation</span>
-            <strong class="mono">{{ details[kb.id]?.active_vector_generation || '读取中 / 未激活' }}</strong>
+            <strong class="mono">{{ details[kb.id]?.active_vector_generation || t('adminKb.genUnset') }}</strong>
           </p>
         </div>
 
@@ -96,17 +99,17 @@ onMounted(load)
           <RouterLink
             class="browse"
             :to="{ name: 'admin-kb-contents', params: { kbId: kb.id } }"
-            :aria-label="'查看内容：' + kb.name"
+            :aria-label="t('adminKb.browseAria', { name: kb.name })"
           >
-            查看内容
+            {{ t('adminKb.browseContents') }}
           </RouterLink>
           <button type="button" class="select" @click="session.selectKnowledgeBase(kb.id)">
-            {{ session.activeKnowledgeBaseId === kb.id ? '当前知识库' : '设为当前知识库' }}
+            {{ session.activeKnowledgeBaseId === kb.id ? t('adminKb.selected') : t('adminKb.selectBtn') }}
           </button>
         </div>
       </article>
 
-      <div v-if="!items.length" class="empty">暂无可用知识库。</div>
+      <div v-if="!items.length" class="empty">{{ t('adminKb.empty') }}</div>
     </div>
   </section>
 </template>

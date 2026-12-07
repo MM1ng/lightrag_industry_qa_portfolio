@@ -7,6 +7,9 @@ import OnlineEvaluationSummary from '../../components/admin/OnlineEvaluationSumm
 import OnlineEvaluationTable from '../../components/admin/OnlineEvaluationTable.vue'
 import { useEvaluation } from '../../composables/useEvaluation'
 import { useOnlineEvaluation } from '../../composables/useOnlineEvaluation'
+import { useI18n } from '../../i18n'
+
+const { t } = useI18n()
 
 const { dashboard, loading, error, kbId, load } = useEvaluation()
 const online = useOnlineEvaluation()
@@ -48,17 +51,17 @@ watch(kbId, (nextKb) => {
   <section class="evaluation-page">
     <header class="heading">
       <div>
-        <span class="eyebrow">ADMIN / EVALUATION</span>
-        <h1>评估中心</h1>
-        <p v-if="activeTab === 'offline'">只读查看正式 canonical validation；不在页面触发新的离线评估。</p>
-        <p v-else>监控真实对话引用率、拒答率、P50/P95 延迟与用户反馈，按需触发 AI 裁判打分与人工复核。</p>
+        <span class="eyebrow">{{ t('adminEval.eyebrow') }}</span>
+        <h1>{{ t('adminEval.title') }}</h1>
+        <p v-if="activeTab === 'offline'">{{ t('adminEval.descOffline') }}</p>
+        <p v-else>{{ t('adminEval.descOnline') }}</p>
       </div>
       <button type="button" class="refresh" :disabled="isRefreshing || !kbId" @click="refresh">
-        {{ isRefreshing ? '读取中…' : '刷新评估' }}
+        {{ isRefreshing ? t('adminEval.loading') : t('adminEval.refresh') }}
       </button>
     </header>
 
-    <div class="tab-bar" role="tablist" aria-label="评估模式切换">
+    <div class="tab-bar" role="tablist" :aria-label="t('adminEval.tabsAria')">
       <button
         id="tab-offline"
         type="button"
@@ -69,7 +72,7 @@ watch(kbId, (nextKb) => {
         aria-controls="panel-offline"
         @click="switchTab('offline')"
       >
-        离线基准门禁
+        {{ t('adminEval.tabOffline') }}
       </button>
       <button
         id="tab-online"
@@ -81,34 +84,34 @@ watch(kbId, (nextKb) => {
         aria-controls="panel-online"
         @click="switchTab('online')"
       >
-        在线对话评测
+        {{ t('adminEval.tabOnline') }}
       </button>
     </div>
 
     <div v-if="activeTab === 'offline'" id="panel-offline" role="tabpanel" aria-labelledby="tab-offline" class="panel-stack">
       <div v-if="error" class="state error" role="alert">
-        <strong>评估结果读取失败</strong>
+        <strong>{{ t('adminEval.offlineError') }}</strong>
         <p>{{ error }}</p>
-        <button type="button" class="retry" @click="refresh">重试</button>
+        <button type="button" class="retry" @click="refresh">{{ t('topbar.retry') }}</button>
       </div>
-      <div v-else-if="!kbId" class="state">请先选择知识库。</div>
-      <div v-else-if="loading && !dashboard" class="state">正在读取评估结果…</div>
+      <div v-else-if="!kbId" class="state">{{ t('adminEval.selectKb') }}</div>
+      <div v-else-if="loading && !dashboard" class="state">{{ t('adminEval.loadingOffline') }}</div>
 
       <template v-else-if="dashboard">
         <div class="toolbar">
           <label>
-            <span>当前评估</span>
+            <span>{{ t('adminEval.currentEval') }}</span>
             <select v-model="selectedGeneration" @change="refresh">
-              <option value="">Active Generation</option>
+              <option value="">{{ t('adminEval.activeGen') }}</option>
               <option v-for="generation in generations" :key="generation.id" :value="generation.id">
                 {{ generation.generation }} · {{ generation.status }}
               </option>
             </select>
           </label>
           <label>
-            <span>对比 Generation</span>
+            <span>{{ t('adminEval.compareGen') }}</span>
             <select v-model="selectedComparison" @change="refresh">
-              <option value="">上一代正式 validation</option>
+              <option value="">{{ t('adminEval.prevValidation') }}</option>
               <option v-for="generation in generations" :key="generation.id" :value="generation.id">
                 {{ generation.generation }} · {{ generation.status }}
               </option>
@@ -130,11 +133,11 @@ watch(kbId, (nextKb) => {
 
     <div v-else id="panel-online" role="tabpanel" aria-labelledby="tab-online" class="panel-stack">
       <div v-if="online.error.value" class="state error" role="alert">
-        <strong>在线评测读取失败</strong>
+        <strong>{{ t('adminEval.onlineError') }}</strong>
         <p>{{ online.error.value }}</p>
-        <button type="button" class="retry" @click="refresh">重试</button>
+        <button type="button" class="retry" @click="refresh">{{ t('topbar.retry') }}</button>
       </div>
-      <div v-else-if="!kbId" class="state">请先选择知识库。</div>
+      <div v-else-if="!kbId" class="state">{{ t('adminEval.selectKb') }}</div>
       <template v-else>
         <p v-if="online.actionError.value" class="banner banner--error" role="alert">{{ online.actionError.value }}</p>
         <p v-else-if="online.actionNotice.value" class="banner banner--info" role="status">{{ online.actionNotice.value }}</p>

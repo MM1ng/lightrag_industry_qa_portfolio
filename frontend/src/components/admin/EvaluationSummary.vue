@@ -1,22 +1,25 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import { useI18n } from '../../i18n'
 import type { EvaluationResult } from '../../types/api'
 
 const props = defineProps<{ result: EvaluationResult | null }>()
-const cards = [
-  { key: 'positive_match_count', label: 'Positive evidence hit', format: (v: unknown) => `${v ?? 0}/${props.result?.metrics.positive_question_count ?? 0}` },
-  { key: 'negative_passed_count', label: 'Negative unsupported', format: (v: unknown) => `${v ?? 0}/${props.result?.metrics.negative_question_count ?? 0}` },
-  { key: 'citation_gate', label: 'Citation gate', format: (v: unknown) => (v === null || v === undefined ? '—' : (v ? 'PASS' : 'FAIL')) },
-  { key: 'trace_gate', label: 'Trace gate', format: (v: unknown) => (v === null || v === undefined ? '—' : (v ? 'PASS' : 'FAIL')) },
-  { key: 'latency_ms', label: '平均延迟', format: (v: unknown) => `${v ?? 0} ms` },
-]
+const { t, isEnglish } = useI18n()
+const cards = computed(() => [
+  { key: 'positive_match_count', label: t('evalSummary.cardPos'), format: (v: unknown) => `${v ?? 0}/${props.result?.metrics.positive_question_count ?? 0}` },
+  { key: 'negative_passed_count', label: t('evalSummary.cardNeg'), format: (v: unknown) => `${v ?? 0}/${props.result?.metrics.negative_question_count ?? 0}` },
+  { key: 'citation_gate', label: t('evalSummary.cardCitation'), format: (v: unknown) => (v === null || v === undefined ? '—' : (v ? 'PASS' : 'FAIL')) },
+  { key: 'trace_gate', label: t('evalSummary.cardTrace'), format: (v: unknown) => (v === null || v === undefined ? '—' : (v ? 'PASS' : 'FAIL')) },
+  { key: 'latency_ms', label: t('evalSummary.cardLatency'), format: (v: unknown) => `${v ?? 0} ms` },
+])
 </script>
 
 <template>
   <section class="summary" aria-labelledby="summary-title">
     <div class="section-head">
       <div>
-        <span class="eyebrow">VALIDATION / SUMMARY</span>
-        <h2 id="summary-title">正式 canonical validation</h2>
+        <span class="eyebrow">{{ t('evalSummary.eyebrow') }}</span>
+        <h2 id="summary-title">{{ t('evalSummary.title') }}</h2>
       </div>
       <span v-if="result" class="status" :class="result.passed ? 'status--pass' : 'status--fail'">
         {{ result.passed ? 'PASS' : result.status === 'failed' ? 'FAIL' : 'AVAILABLE' }}
@@ -31,9 +34,9 @@ const cards = [
     </div>
 
     <p v-if="result" class="source mono">
-      {{ result.source?.artifact_name }} · {{ result.finished_at ? new Date(result.finished_at).toLocaleString('zh-CN') : '时间未知' }}
+      {{ result.source?.artifact_name }} · {{ result.finished_at ? new Date(result.finished_at).toLocaleString(isEnglish ? 'en-US' : 'zh-CN') : t('evalSummary.timeUnknown') }}
     </p>
-    <div v-else class="empty-box">暂无正式评估结果</div>
+    <div v-else class="empty-box">{{ t('evalSummary.empty') }}</div>
   </section>
 </template>
 

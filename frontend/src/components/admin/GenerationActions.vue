@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useI18n } from '../../i18n'
 import type { GenerationSummary } from '../../types/api'
 
 const props = defineProps<{ generation: GenerationSummary; busy?: boolean }>()
 const emit = defineEmits<{ action: [kind: 'validate' | 'promote' | 'rollback' | 'diff', generationId: string] }>()
+const { t } = useI18n()
 const canValidate = computed(() => ['building', 'ready', 'validating'].includes(props.generation.status.toLowerCase()))
 </script>
 
@@ -12,14 +14,14 @@ const canValidate = computed(() => ['building', 'ready', 'validating'].includes(
     <button
       type="button"
       :disabled="busy || !canValidate"
-      :title="canValidate ? '执行候选代际验收' : `当前状态（${generation.status}）不可执行验收`"
+      :title="canValidate ? t('genAction.validateTitle') : t('genAction.validateDisabled', { status: generation.status })"
       @click="emit('action', 'validate', generation.id)"
     >
-      验证
+      {{ t('genAction.validate') }}
     </button>
-    <button type="button" :disabled="busy" @click="emit('action', 'diff', generation.id)">Diff</button>
-    <button type="button" class="danger" :disabled="busy" @click="emit('action', 'promote', generation.id)">Promote</button>
-    <button type="button" class="danger" :disabled="busy" @click="emit('action', 'rollback', generation.id)">Rollback</button>
+    <button type="button" :disabled="busy" @click="emit('action', 'diff', generation.id)">{{ t('genAction.diff') }}</button>
+    <button type="button" class="danger" :disabled="busy" @click="emit('action', 'promote', generation.id)">{{ t('genAction.promote') }}</button>
+    <button type="button" class="danger" :disabled="busy" @click="emit('action', 'rollback', generation.id)">{{ t('genAction.rollback') }}</button>
   </div>
 </template>
 

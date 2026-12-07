@@ -3,6 +3,9 @@ import { nextTick, ref, useTemplateRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiClient, ApiClientError } from '../../api/client'
 import { useSessionStore } from '../../app/stores/session'
+import { useI18n } from '../../i18n'
+
+const { t } = useI18n()
 
 const token = ref('')
 const error = ref<{ message: string; field: boolean } | null>(null)
@@ -16,7 +19,7 @@ async function enter() {
   if (checking.value) return
   const credential = token.value.trim()
   if (!credential) {
-    error.value = { message: '请输入管理员 Bearer 凭据。', field: true }
+    error.value = { message: t('adminGate.tokenEmpty'), field: true }
     await nextTick()
     tokenInput.value?.focus()
     return
@@ -30,11 +33,11 @@ async function enter() {
   } catch (cause) {
     const status = cause instanceof ApiClientError ? cause.status : null
     if (status === 401) {
-      error.value = { message: '管理员凭据未通过验证，请核对凭据后重试。', field: true }
+      error.value = { message: t('adminGate.tokenInvalid'), field: true }
     } else if (status === 403) {
-      error.value = { message: '此凭据没有管理员权限，请使用管理员凭据。', field: true }
+      error.value = { message: t('adminGate.tokenForbidden'), field: true }
     } else {
-      error.value = { message: '暂时无法验证凭据，请稍后重试。', field: false }
+      error.value = { message: t('adminGate.tokenError'), field: false }
     }
   } finally {
     checking.value = false
@@ -49,12 +52,12 @@ async function enter() {
 <template>
   <section class="gate-page">
     <div class="gate-copy">
-      <span class="eyebrow mono">PROTECTED OPERATIONS</span>
-      <h1>进入管理员控制台</h1>
-      <p>管理知识库、文档更新、任务和 Generation 生命周期。管理员凭据只保存在当前页面内存中，刷新页面后需要重新验证。</p>
+      <span class="eyebrow mono">{{ t('adminGate.eyebrow') }}</span>
+      <h1>{{ t('adminGate.title') }}</h1>
+      <p>{{ t('adminGate.desc') }}</p>
       <div class="gate-note">
         <span class="note-badge mono" aria-hidden="true">!</span>
-        <span>前端入口只是导航保护，所有管理请求仍由 FastAPI 校验 Bearer 权限。</span>
+        <span>{{ t('adminGate.note') }}</span>
       </div>
     </div>
 
@@ -67,27 +70,27 @@ async function enter() {
           </svg>
         </span>
         <div>
-          <strong>管理员身份核验</strong>
-          <small>Session-scoped Bearer Auth</small>
+          <strong>{{ t('adminGate.cardTitle') }}</strong>
+          <small>{{ t('adminGate.cardSub') }}</small>
         </div>
       </div>
 
-      <label for="admin-token">管理员 Bearer 凭据</label>
+      <label for="admin-token">{{ t('adminGate.tokenLabel') }}</label>
       <input
         id="admin-token"
         ref="tokenInput"
         v-model="token"
         type="password"
         autocomplete="off"
-        placeholder="输入管理员凭据"
+        :placeholder="t('adminGate.tokenPlaceholder')"
         :disabled="checking"
         :aria-invalid="Boolean(error?.field)"
         :aria-describedby="error?.field ? 'admin-token-error admin-token-hint' : 'admin-token-hint'"
         @input="error = null"
       />
       <p v-if="error" id="admin-token-error" class="error" role="alert">{{ error.message }}</p>
-      <button class="submit" type="submit" :disabled="checking">{{ checking ? '验证中…' : '验证并进入' }}</button>
-      <small id="admin-token-hint">请只输入凭据本身，无需添加 Bearer 前缀。</small>
+      <button class="submit" type="submit" :disabled="checking">{{ checking ? t('adminGate.submitBusy') : t('adminGate.submitIdle') }}</button>
+      <small id="admin-token-hint">{{ t('adminGate.hint') }}</small>
     </form>
   </section>
 </template>

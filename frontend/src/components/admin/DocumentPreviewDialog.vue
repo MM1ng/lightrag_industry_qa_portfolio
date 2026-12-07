@@ -3,6 +3,9 @@ import { nextTick, onBeforeUnmount, onMounted, ref, useId, useTemplateRef, watch
 import { ApiClientError } from '../../api/client'
 import { getDocumentPreview } from '../../api/documentPreview'
 import { useSessionStore } from '../../app/stores/session'
+import { useI18n } from '../../i18n'
+
+const { t } = useI18n()
 
 const props = defineProps<{
   kbId: string
@@ -54,11 +57,11 @@ async function showPage(target: number) {
   } catch (cause) {
     if (controller.signal.aborted) return
     if (cause instanceof ApiClientError && (cause.status === 401 || cause.status === 403)) {
-      error.value = '请重新验证管理员凭据，再打开预览。'
+      error.value = t('adminPreview.errAuth')
     } else if (cause instanceof ApiClientError && cause.status === 404) {
       error.value = cause.message
     } else {
-      error.value = 'PDF 预览暂时无法加载，请重试。'
+      error.value = t('adminPreview.errLoad')
     }
   } finally {
     if (inFlight === controller) loading.value = false
@@ -91,34 +94,34 @@ onBeforeUnmount(cancelPreview)
   <dialog ref="dialog" class="preview-dialog" :aria-labelledby="titleId" @close="onClose">
     <header class="preview-heading">
       <div>
-        <span class="mono">ADMIN PDF PREVIEW</span>
-        <h2 :id="titleId">{{ document?.original_file_name ?? 'PDF 原文预览' }}</h2>
+        <span class="mono">{{ t('adminPreview.eyebrow') }}</span>
+        <h2 :id="titleId">{{ document?.original_file_name ?? t('adminPreview.fallbackTitle') }}</h2>
       </div>
       <form method="dialog">
-        <button type="submit" autofocus>关闭</button>
+        <button type="submit" autofocus>{{ t('adminPreview.close') }}</button>
       </form>
     </header>
 
     <div v-if="pageCount" class="preview-toolbar">
-      <button type="button" :disabled="page <= 1" @click="showPage(page - 1)">← 上一页</button>
+      <button type="button" :disabled="page <= 1" @click="showPage(page - 1)">{{ t('adminPreview.prevPage') }}</button>
       <form class="jump" @submit.prevent="showPage(Number(jumpPage))">
         <label>
-          页码
+          {{ t('adminPreview.pageInput') }}
           <input v-model.number="jumpPage" type="number" min="1" :max="pageCount" step="1" required />
         </label>
-        <span class="mono">共 {{ pageCount }} 页</span>
-        <button type="submit">跳转</button>
+        <span class="mono">{{ t('adminPreview.totalPages', { count: pageCount }) }}</span>
+        <button type="submit">{{ t('adminPreview.jump') }}</button>
       </form>
-      <button type="button" :disabled="page >= pageCount" @click="showPage(page + 1)">下一页 →</button>
+      <button type="button" :disabled="page >= pageCount" @click="showPage(page + 1)">{{ t('adminPreview.nextPage') }}</button>
     </div>
 
-    <div ref="viewport" class="preview-viewport" tabindex="0" role="region" aria-label="PDF 页面">
-      <p v-if="loading" class="preview-state" role="status">正在加载第 {{ page }} 页…</p>
+    <div ref="viewport" class="preview-viewport" tabindex="0" role="region" :aria-label="t('adminPreview.regionAria')">
+      <p v-if="loading" class="preview-state" role="status">{{ t('adminPreview.loadingPage', { page }) }}</p>
       <div v-else-if="error" class="preview-state preview-state--error">
         <p role="alert">{{ error }}</p>
-        <button type="button" @click="showPage(page)">重试</button>
+        <button type="button" @click="showPage(page)">{{ t('topbar.retry') }}</button>
       </div>
-      <img v-else-if="imageUrl" :src="imageUrl" :alt="`${document?.original_file_name ?? 'PDF'} 第 ${page} 页`" />
+      <img v-else-if="imageUrl" :src="imageUrl" :alt="t('adminPreview.alt', { name: document?.original_file_name ?? 'PDF', page })" />
     </div>
   </dialog>
 </template>

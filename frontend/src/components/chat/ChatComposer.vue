@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { useI18n } from '../../i18n'
 import type { RetrievalMode } from '../../types/api'
+
+const { t } = useI18n()
 
 interface RetrievalModeOption {
   value: RetrievalMode
@@ -10,39 +13,39 @@ interface RetrievalModeOption {
   tip: string
 }
 
-const RETRIEVAL_MODE_OPTIONS: readonly RetrievalModeOption[] = [
+const retrievalModeOptions = computed<readonly RetrievalModeOption[]>(() => [
   {
     value: 'mix',
-    label: '混合检索',
-    shortLabel: '混合',
-    badge: '推荐',
-    tip: '融合知识图谱（实体+关系）与向量分块检索，综合召回最全，适合大多数技术问答。',
+    label: t('composer.modeMixLabel'),
+    shortLabel: t('composer.modeMixShort'),
+    badge: t('composer.modeMixBadge'),
+    tip: t('composer.modeMixTip'),
   },
   {
     value: 'hybrid',
-    label: '图谱混合',
-    shortLabel: '图谱',
-    tip: '同时结合局部实体与全局关系两路图谱检索，适合跨模块关联与多条件综合问题。',
+    label: t('composer.modeHybridLabel'),
+    shortLabel: t('composer.modeHybridShort'),
+    tip: t('composer.modeHybridTip'),
   },
   {
     value: 'local',
-    label: '局部实体',
-    shortLabel: '局部',
-    tip: '聚焦具体产品型号、单一组件或参数细节及其邻接图谱上下文。',
+    label: t('composer.modeLocalLabel'),
+    shortLabel: t('composer.modeLocalShort'),
+    tip: t('composer.modeLocalTip'),
   },
   {
     value: 'global',
-    label: '全局关系',
-    shortLabel: '全局',
-    tip: '侧重跨文档高层主题与全局关系归纳，适合宏观架构、对比与设计原则类问题。',
+    label: t('composer.modeGlobalLabel'),
+    shortLabel: t('composer.modeGlobalShort'),
+    tip: t('composer.modeGlobalTip'),
   },
   {
     value: 'naive',
-    label: '纯向量',
-    shortLabel: '向量',
-    tip: '跳过知识图谱直接按文本分块向量相似度检索，响应更快，适合直查原文规格。',
+    label: t('composer.modeNaiveLabel'),
+    shortLabel: t('composer.modeNaiveShort'),
+    tip: t('composer.modeNaiveTip'),
   },
-]
+])
 
 const props = defineProps<{
   disabled?: boolean
@@ -70,7 +73,7 @@ const modeFocused = ref(false)
 const pickerRef = useTemplateRef<HTMLElement>('pickerRef')
 const currentMode = computed<RetrievalMode>(() => props.retrievalMode ?? 'mix')
 const currentModeOption = computed(
-  () => RETRIEVAL_MODE_OPTIONS.find((item) => item.value === currentMode.value) ?? RETRIEVAL_MODE_OPTIONS[0],
+  () => retrievalModeOptions.value.find((item) => item.value === currentMode.value) ?? retrievalModeOptions.value[0],
 )
 const showModeTooltip = computed(() => !modeMenuOpen.value && (modeHovered.value || modeFocused.value))
 
@@ -158,14 +161,14 @@ function onEnter(event: KeyboardEvent) {
 
 <template>
   <form class="composer" @submit.prevent="submit">
-    <label for="question" class="sr-only">向当前知识库提问</label>
+    <label for="question" class="sr-only">{{ t('composer.inputLabel') }}</label>
     <textarea
       id="question"
       ref="input"
       v-model="question"
       rows="2"
       :disabled="disabled || generating"
-      placeholder="输入产品型号、规格参数、架构方案或运维问题…"
+      :placeholder="t('composer.placeholder')"
       @keydown.enter.exact="onEnter"
     />
 
@@ -173,7 +176,7 @@ function onEnter(event: KeyboardEvent) {
       <div class="composer-hints">
         <p v-if="voiceNotice" class="composer-voice" role="status">{{ voiceNotice }}</p>
         <p v-if="error" class="composer-error">{{ error }}</p>
-        <small v-if="!voiceNotice && !error">回答会附上原文档页码与依据片段；关键配置与部署请以官方最新文档为准。</small>
+        <small v-if="!voiceNotice && !error">{{ t('composer.footerHint') }}</small>
       </div>
 
       <div class="composer-actions">
@@ -188,7 +191,7 @@ function onEnter(event: KeyboardEvent) {
             class="mode-toggle"
             :class="{ 'mode-toggle--active': modeMenuOpen || currentMode !== 'mix' }"
             :disabled="disabled || generating"
-            aria-label="选择检索模式"
+            :aria-label="t('composer.modeToggleAria')"
             aria-haspopup="listbox"
             :aria-expanded="modeMenuOpen"
             :title="`${currentModeOption.label} (${currentModeOption.value})：${currentModeOption.tip}`"
@@ -210,7 +213,7 @@ function onEnter(event: KeyboardEvent) {
               <span class="mono">{{ currentModeOption.value }}</span>
             </div>
             <p>{{ currentModeOption.tip }}</p>
-            <span class="mode-tooltip-hint">点击切换检索模式并查看 5 种模式区别</span>
+            <span class="mode-tooltip-hint">{{ t('composer.modeTooltipHint') }}</span>
           </div>
 
           <div
@@ -218,14 +221,14 @@ function onEnter(event: KeyboardEvent) {
             class="mode-popover"
             :class="{ 'mode-popover--down': modePopoverDown }"
             role="listbox"
-            aria-label="检索模式列表"
+            :aria-label="t('composer.modeMenuAria')"
           >
             <div class="mode-popover-head">
-              <strong>选择 LightRAG 检索模式</strong>
-              <span>不同模式召回策略不同</span>
+              <strong>{{ t('composer.modeMenuTitle') }}</strong>
+              <span>{{ t('composer.modeMenuSub') }}</span>
             </div>
             <button
-              v-for="option in RETRIEVAL_MODE_OPTIONS"
+              v-for="option in retrievalModeOptions"
               :key="option.value"
               type="button"
               role="option"
@@ -253,11 +256,11 @@ function onEnter(event: KeyboardEvent) {
           :class="{ 'thinking-toggle--active': enableThinking }"
           :disabled="disabled || generating"
           :aria-pressed="Boolean(enableThinking)"
-          aria-label="切换深度思考模式"
+          :aria-label="t('composer.thinkingAria')"
           @click="emit('toggleThinking')"
         >
           <span aria-hidden="true">✦</span>
-          <span>深度思考</span>
+          <span>{{ t('composer.thinkingLabel') }}</span>
         </button>
 
         <button
@@ -265,7 +268,7 @@ function onEnter(event: KeyboardEvent) {
           class="mic"
           :class="{ 'mic--recording': recording }"
           :disabled="disabled || generating"
-          :aria-label="recording ? '停止录音' : '语音输入'"
+          :aria-label="recording ? t('composer.micStop') : t('composer.micStart')"
           @click="emit('toggleRecording')"
         >
           <svg v-if="!recording" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -273,20 +276,20 @@ function onEnter(event: KeyboardEvent) {
             <path d="M5 10a7 7 0 0 0 14 0M12 19v3m-4 0h8" />
           </svg>
           <span v-else aria-hidden="true">■</span>
-          <span>{{ recording ? '停止录音' : '语音输入' }}</span>
+          <span>{{ recording ? t('composer.micStop') : t('composer.micStart') }}</span>
         </button>
 
         <button v-if="generating" ref="stopButton" type="button" class="send send--stop" @click="emit('stop')">
-          <span aria-hidden="true">■</span> 停止生成
+          <span aria-hidden="true">■</span> {{ t('composer.stopGenerate') }}
         </button>
         <button
           v-else
           type="submit"
           class="send"
           :disabled="disabled || !question.trim()"
-          aria-label="发送问题"
+          :aria-label="t('composer.send')"
         >
-          <span>发送问题</span>
+          <span>{{ t('composer.send') }}</span>
           <span aria-hidden="true">↗</span>
         </button>
       </div>

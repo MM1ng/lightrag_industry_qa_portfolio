@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue'
+import { useI18n } from '../../i18n'
+
+const { t } = useI18n()
 
 const props = defineProps<{ src: string }>()
 const frameState = shallowRef<'loading' | 'success' | 'empty' | 'error'>('loading')
@@ -7,9 +10,9 @@ const errorMessage = shallowRef('')
 const attempt = shallowRef(0)
 
 const userMessage = computed(() => {
-  if (frameState.value === 'loading') return '正在读取当前知识库里的实体和关系。'
-  if (frameState.value === 'empty') return '当前没有可展示的图谱数据。可试试其他实体或返回全局概览。'
-  return errorMessage.value || '图谱暂不可用，请稍后重试。'
+  if (frameState.value === 'loading') return t('graph.stateLoadingMsg')
+  if (frameState.value === 'empty') return t('graph.stateEmptyMsg')
+  return errorMessage.value || t('graph.stateErrorDefault')
 })
 
 watch([() => props.src, attempt], async ([src], _previous, onCleanup) => {
@@ -25,9 +28,9 @@ watch([() => props.src, attempt], async ([src], _previous, onCleanup) => {
     })
     if (controller.signal.aborted) return
     if (!response.ok) {
-      if (response.status >= 500) errorMessage.value = '图谱服务暂不可用。'
-      else if (response.status === 404) errorMessage.value = '图谱数据不存在或尚未生成。'
-      else errorMessage.value = '图谱请求无法完成，请检查筛选条件。'
+      if (response.status >= 500) errorMessage.value = t('graph.nativeNotReady')
+      else if (response.status === 404) errorMessage.value = t('graph.nativeNotFound')
+      else errorMessage.value = t('graph.nativeBadRequest')
       frameState.value = 'error'
       return
     }
@@ -39,7 +42,7 @@ watch([() => props.src, attempt], async ([src], _previous, onCleanup) => {
       : 'success'
   } catch {
     if (controller.signal.aborted) return
-    errorMessage.value = '网络连接失败，请确认服务可用后重试。'
+    errorMessage.value = t('graph.nativeNetworkError')
     frameState.value = 'error'
   }
 }, { immediate: true })
@@ -79,12 +82,12 @@ function fitNativeDocument(event: Event) {
             <circle cx="24" cy="39" r="3" />
           </svg>
         </span>
-        <strong>{{ frameState === 'loading' ? '正在加载图谱' : frameState === 'empty' ? '没有匹配的图谱' : '图谱暂不可用' }}</strong>
+        <strong>{{ frameState === 'loading' ? t('graph.stateLoadingTitle') : frameState === 'empty' ? t('graph.stateEmptyTitle') : t('graph.stateErrorTitle') }}</strong>
         <p>{{ userMessage }}</p>
       </div>
-      <button v-if="frameState !== 'loading'" type="button" @click="attempt++">重试</button>
+      <button v-if="frameState !== 'loading'" type="button" @click="attempt++">{{ t('topbar.retry') }}</button>
     </div>
-    <iframe v-else :src="src" title="LightRAG 原生知识图谱" @load="fitNativeDocument" />
+    <iframe v-else :src="src" :title="t('graph.nativeTitle')" @load="fitNativeDocument" />
   </div>
 </template>
 

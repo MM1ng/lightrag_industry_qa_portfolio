@@ -5,7 +5,10 @@ import { useSessionStore } from '../app/stores/session'
 import { apiClient } from '../api/client'
 import AppStatusBadge from '../components/AppStatusBadge.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import { useI18n, type Locale } from '../i18n'
 import { getFocusableElements, trapTabKey } from '../utils/focus'
+
+const { locale, t, setLocale } = useI18n()
 
 const session = useSessionStore()
 const route = useRoute()
@@ -21,21 +24,21 @@ const isAdminPage = computed(() => Boolean(route.meta.requiresAdmin) || route.pa
 const activeManualName = computed(() => {
   const matched = session.knowledgeBases.find((kb) => kb.id === session.activeKnowledgeBaseId)
   if (matched) return matched.name
-  return session.knowledgeBaseListState === 'empty' ? '暂无知识库' : '选择知识库'
+  return session.knowledgeBaseListState === 'empty' ? t('topbar.kbEmpty') : t('topbar.kbSelect')
 })
 const pageTitle = computed(() => {
-  if (isAdminPage.value) return '知识库控制台'
-  if (route.path === '/graph') return '知识图谱'
-  return '技术文档问答'
+  if (isAdminPage.value) return t('topbar.pageAdmin')
+  if (route.path === '/graph') return t('topbar.pageGraph')
+  return t('topbar.pageChat')
 })
 const statusLabel = computed(() => {
-  if (session.apiReachability === 'loading' || session.knowledgeBaseListState === 'loading') return '服务检查中'
-  if (session.apiReachability === 'unavailable') return '服务暂不可用'
-  if (session.knowledgeBaseListState === 'error') return '知识库列表暂不可用'
-  if (session.knowledgeBaseListState === 'empty') return '没有可用知识库'
-  if (session.activeKnowledgeBaseState === 'not_ready') return '当前知识库未就绪'
-  if (session.canQueryActiveKnowledgeBase) return 'API 就绪'
-  return '请选择知识库'
+  if (session.apiReachability === 'loading' || session.knowledgeBaseListState === 'loading') return t('status.checking')
+  if (session.apiReachability === 'unavailable') return t('status.unavailable')
+  if (session.knowledgeBaseListState === 'error') return t('status.kbListError')
+  if (session.knowledgeBaseListState === 'empty') return t('status.kbEmpty')
+  if (session.activeKnowledgeBaseState === 'not_ready') return t('status.kbNotReady')
+  if (session.canQueryActiveKnowledgeBase) return t('status.apiReady')
+  return t('status.selectKb')
 })
 const statusTone = computed(() =>
   session.canQueryActiveKnowledgeBase
@@ -128,7 +131,7 @@ async function loadReadiness() {
     session.setReadiness({
       apiReachability: 'unavailable',
       knowledgeBaseListState: 'error',
-      knowledgeBaseError: '服务暂不可用，请确认 FastAPI 已启动后重试。',
+      knowledgeBaseError: t('error.apiUnavailable'),
       knowledgeBases: [],
     })
     return
@@ -145,7 +148,7 @@ async function loadReadiness() {
       session.selectKnowledgeBase((readyKnowledgeBase ?? items[0]).id)
     }
   } catch (cause) {
-    const message = cause instanceof Error ? cause.message : '知识库列表暂不可用，请稍后重试。'
+    const message = cause instanceof Error ? cause.message : t('error.kbListUnavailable')
     session.setReadiness({ knowledgeBaseListState: 'error', knowledgeBaseError: message, knowledgeBases: [] })
   }
 }
@@ -187,7 +190,7 @@ function leaveAdmin() {
       :class="{ 'rail--open': showMobileNav }"
       :role="showMobileNav ? 'dialog' : undefined"
       :aria-modal="showMobileNav ? 'true' : undefined"
-      :aria-label="showMobileNav ? '主导航抽屉' : undefined"
+      :aria-label="showMobileNav ? t('nav.drawerAria') : undefined"
       @keydown.esc="closeMobileNav"
     >
       <div class="brand">
@@ -198,18 +201,18 @@ function leaveAdmin() {
           </svg>
         </span>
         <div class="brand-copy">
-          <strong>文档智库</strong>
-          <small class="mono">LIGHTRAG STUDIO</small>
+          <strong>{{ t('brand.title') }}</strong>
+          <small class="mono">{{ t('brand.subtitle') }}</small>
         </div>
       </div>
 
-      <nav aria-label="主导航" @click="closeMobileNav">
-        <p class="nav-label">工作台工具</p>
+      <nav :aria-label="t('nav.mainAria')" @click="closeMobileNav">
+        <p class="nav-label">{{ t('nav.toolsSection') }}</p>
         <RouterLink to="/chat">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
           </svg>
-          <span>智能问答</span>
+          <span>{{ t('nav.chat') }}</span>
         </RouterLink>
         <RouterLink to="/graph">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -218,23 +221,23 @@ function leaveAdmin() {
             <circle cx="18" cy="18" r="2.5" />
             <path d="M8.3 10.8 15.7 7.2M8.3 13.2l7.4 3.6" />
           </svg>
-          <span>知识图谱</span>
+          <span>{{ t('nav.graph') }}</span>
         </RouterLink>
 
-        <p v-if="session.hasAdminAccess" class="nav-label nav-label--admin">管理控制</p>
+        <p v-if="session.hasAdminAccess" class="nav-label nav-label--admin">{{ t('nav.adminSection') }}</p>
         <RouterLink v-if="session.hasAdminAccess" to="/admin/knowledge-bases">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
             <ellipse cx="12" cy="5" rx="8" ry="3" />
             <path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6" />
           </svg>
-          <span>知识库</span>
+          <span>{{ t('nav.kbs') }}</span>
         </RouterLink>
         <RouterLink v-if="session.hasAdminAccess" to="/admin/documents">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
             <path d="M14 2v6h6M8 13h8M8 17h6" />
           </svg>
-          <span>文档与更新</span>
+          <span>{{ t('nav.documents') }}</span>
         </RouterLink>
         <RouterLink v-if="session.hasAdminAccess" to="/admin/jobs">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -242,20 +245,20 @@ function leaveAdmin() {
             <rect x="9" y="3" width="6" height="4" rx="1" />
             <path d="M9 12h6M9 16h4" />
           </svg>
-          <span>更新任务</span>
+          <span>{{ t('nav.jobs') }}</span>
         </RouterLink>
         <RouterLink v-if="session.hasAdminAccess" to="/admin/generations">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
             <path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48 2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48 2.83-2.83" />
           </svg>
-          <span>Generations</span>
+          <span>{{ t('nav.generations') }}</span>
         </RouterLink>
         <RouterLink v-if="session.hasAdminAccess" to="/admin/evaluation">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
             <path d="M3 3v18h18" />
             <path d="m7 14 4-4 3 3 5-6" />
           </svg>
-          <span>评估中心</span>
+          <span>{{ t('nav.evaluation') }}</span>
         </RouterLink>
       </nav>
 
@@ -263,7 +266,7 @@ function leaveAdmin() {
         <button
           type="button"
           class="theme-toggle"
-          :aria-label="theme === 'dark' ? '切换浅色模式' : '切换深色模式'"
+          :aria-label="theme === 'dark' ? t('theme.switchLight') : t('theme.switchDark')"
           @click="toggleTheme"
         >
           <svg v-if="theme === 'dark'" class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -273,7 +276,7 @@ function leaveAdmin() {
           <svg v-else class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
           </svg>
-          <span>{{ theme === 'dark' ? '浅色模式' : '深色模式' }}</span>
+          <span>{{ theme === 'dark' ? t('theme.light') : t('theme.dark') }}</span>
         </button>
 
         <RouterLink v-if="!session.hasAdminAccess" class="admin-entry" to="/admin/login" @click="closeMobileNav">
@@ -281,7 +284,7 @@ function leaveAdmin() {
             <rect x="3" y="11" width="18" height="11" rx="2" />
             <path d="M7 11V7a5 5 0 0 1 10 0v4" />
           </svg>
-          <span>管理员入口</span>
+          <span>{{ t('admin.entry') }}</span>
         </RouterLink>
         <button v-else type="button" class="admin-entry" @click="leaveAdmin">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -289,9 +292,9 @@ function leaveAdmin() {
             <polyline points="16 17 21 12 16 7" />
             <line x1="21" y1="12" x2="9" y2="12" />
           </svg>
-          <span>退出管理员模式</span>
+          <span>{{ t('admin.exit') }}</span>
         </button>
-        <small>只读证据 · 原文追溯 · 严控幻觉</small>
+        <small>{{ t('rail.tagline') }}</small>
       </div>
     </aside>
 
@@ -302,7 +305,7 @@ function leaveAdmin() {
             ref="mobileMenuBtn"
             type="button"
             class="mobile-menu"
-            :aria-label="showMobileNav ? '关闭导航' : '打开导航'"
+            :aria-label="showMobileNav ? t('nav.closeMenu') : t('nav.openMenu')"
             :aria-expanded="showMobileNav"
             aria-controls="workspace-navigation"
             @click="showMobileNav = !showMobileNav"
@@ -312,7 +315,7 @@ function leaveAdmin() {
             </svg>
           </button>
           <div class="context">
-            <span class="context-tag mono">{{ isAdminPage ? 'ADMIN' : 'STUDIO' }}</span>
+            <span class="context-tag mono">{{ isAdminPage ? t('topbar.adminTag') : t('topbar.studioTag') }}</span>
             <span class="context-title">{{ pageTitle }}</span>
           </div>
         </div>
@@ -324,7 +327,7 @@ function leaveAdmin() {
             class="clear-session"
             @click="clearChat"
           >
-            清空会话
+            {{ t('topbar.clearChat') }}
           </button>
 
           <div class="kb-picker" :class="{ 'kb-picker--disabled': session.knowledgeBaseListState !== 'success' }">
@@ -332,7 +335,7 @@ function leaveAdmin() {
               <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
               <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
             </svg>
-            <label id="kb-picker-label" for="kb-picker-select" class="picker-label">当前知识库</label>
+            <label id="kb-picker-label" for="kb-picker-select" class="picker-label">{{ t('topbar.kbLabel') }}</label>
             <span class="picker-select-wrap">
               <span class="picker-value" aria-hidden="true">{{ activeManualName }}</span>
               <svg class="picker-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -345,7 +348,7 @@ function leaveAdmin() {
                 :disabled="session.knowledgeBaseListState !== 'success'"
                 @change="requestKnowledgeBaseChange(($event.target as HTMLSelectElement).value)"
               >
-                <option value="" disabled>{{ session.knowledgeBaseListState === 'empty' ? '暂无手册' : '选择知识库' }}</option>
+                <option value="" disabled>{{ session.knowledgeBaseListState === 'empty' ? t('topbar.kbEmptyShort') : t('topbar.kbSelect') }}</option>
                 <option v-for="kb in session.knowledgeBases" :key="kb.id" :value="kb.id">{{ kb.name }}</option>
               </select>
             </span>
@@ -359,8 +362,30 @@ function leaveAdmin() {
             class="retry-status"
             @click="loadReadiness"
           >
-            重试
+            {{ t('topbar.retry') }}
           </button>
+
+          <div class="kb-picker lang-picker">
+            <svg class="picker-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
+            </svg>
+            <span class="picker-select-wrap">
+              <span class="picker-value lang-value" aria-hidden="true">{{ locale === 'en' ? 'English' : '中文' }}</span>
+              <svg class="picker-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="m6 8 4 4 4-4" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <select
+                id="locale-picker-select"
+                :aria-label="t('topbar.langAria')"
+                :value="locale"
+                @change="setLocale(($event.target as HTMLSelectElement).value as Locale)"
+              >
+                <option value="zh">中文</option>
+                <option value="en">English</option>
+              </select>
+            </span>
+          </div>
         </div>
       </header>
 
@@ -371,17 +396,17 @@ function leaveAdmin() {
 
     <ConfirmDialog
       :open="Boolean(pendingKb)"
-      title="切换手册会清空当前对话"
-      description="当前时间线中的问题和回答只保存在本次浏览器会话中。确认切换后，它们会被清除。"
-      confirm-label="切换并清空"
+      :title="t('dialog.switchKbTitle')"
+      :description="t('dialog.switchKbDesc')"
+      :confirm-label="t('dialog.switchKbConfirm')"
       @cancel="pendingKb = ''"
       @confirm="confirmKnowledgeBaseChange"
     />
     <ConfirmDialog
       :open="showClearDialog"
-      title="清空当前对话？"
-      description="这只会清除本地时间线，不会删除知识库或反馈记录。"
-      confirm-label="清空会话"
+      :title="t('dialog.clearChatTitle')"
+      :description="t('dialog.clearChatDesc')"
+      :confirm-label="t('dialog.clearChatConfirm')"
       @cancel="showClearDialog = false"
       @confirm="showClearDialog = false; session.clearChat()"
     />

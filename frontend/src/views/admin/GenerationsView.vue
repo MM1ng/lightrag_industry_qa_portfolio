@@ -2,10 +2,13 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { ApiClient, ApiClientError } from '../../api/client'
 import { useSessionStore } from '../../app/stores/session'
+import { useI18n } from '../../i18n'
 import type { GenerationSummary } from '../../types/api'
 import GenerationActions from '../../components/admin/GenerationActions.vue'
 import ConfirmDialog from '../../components/ConfirmDialog.vue'
 import LifecycleTimeline from '../../components/admin/LifecycleTimeline.vue'
+
+const { t } = useI18n()
 
 const session = useSessionStore()
 const client = new ApiClient('', () => session.adminToken)
@@ -30,7 +33,7 @@ async function load() {
   try {
     generations.value = await client.listGenerations(kbId.value)
   } catch (cause) {
-    error.value = cause instanceof ApiClientError ? cause.message : 'Generation 列表暂时无法读取。'
+    error.value = cause instanceof ApiClientError ? cause.message : t('adminGens.errLoad')
   }
 }
 
@@ -47,9 +50,9 @@ async function action(kind: 'validate' | 'promote' | 'rollback' | 'diff', id: st
       ? await client.validateGeneration(kbId.value, id)
       : await client.diffGeneration(kbId.value, id)
     if (kind === 'diff') diff.value = JSON.stringify(response, null, 2)
-    else result.value = '验证结果已返回。'
+    else result.value = t('adminGens.validateDone')
   } catch (cause) {
-    error.value = cause instanceof ApiClientError ? cause.message : 'Generation 操作未完成。'
+    error.value = cause instanceof ApiClientError ? cause.message : t('adminGens.errAction')
   } finally {
     busy.value = false
   }
@@ -62,11 +65,11 @@ async function confirmAction() {
   try {
     if (pending.value.kind === 'promote') await client.promoteGeneration(kbId.value, pending.value.id)
     else await client.rollbackGeneration(kbId.value, pending.value.id)
-    result.value = `${pending.value.kind === 'promote' ? 'Promote' : 'Rollback'} 已提交。`
+    result.value = pending.value.kind === 'promote' ? t('adminGens.promoteDone') : t('adminGens.rollbackDone')
     pending.value = null
     await load()
   } catch (cause) {
-    error.value = cause instanceof ApiClientError ? cause.message : 'Generation 操作未完成。'
+    error.value = cause instanceof ApiClientError ? cause.message : t('adminGens.errAction')
   } finally {
     busy.value = false
   }
@@ -80,17 +83,17 @@ onMounted(load)
   <section class="admin-page">
     <div class="heading">
       <div>
-        <span class="eyebrow">ADMIN / GENERATIONS</span>
-        <h1>Generation 生命周期</h1>
-        <p>验证、提升、回滚和比较索引代际；所有危险动作都需要二次确认。</p>
+        <span class="eyebrow">{{ t('adminGens.eyebrow') }}</span>
+        <h1>{{ t('adminGens.title') }}</h1>
+        <p>{{ t('adminGens.desc') }}</p>
       </div>
-      <button type="button" class="refresh" @click="load">刷新</button>
+      <button type="button" class="refresh" @click="load">{{ t('adminGens.refresh') }}</button>
     </div>
 
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="result" class="success" role="status">{{ result }}</p>
 
-    <p v-if="!kbId" class="empty">请先选择知识库。</p>
+    <p v-if="!kbId" class="empty">{{ t('adminGens.selectKbFirst') }}</p>
     <div v-else class="generation-list">
       <article v-for="generation in generations" :key="generation.id" class="generation">
         <div class="generation-main">
@@ -98,22 +101,22 @@ onMounted(load)
             <strong class="mono">{{ generation.generation }}</strong>
             <span class="gen-badge" :class="`gen-badge--${statusTone(generation.status)}`">{{ generation.status }}</span>
           </div>
-          <small class="gen-meta">{{ generation.backend }} · {{ generation.created_at || '创建时间未知' }}</small>
+          <small class="gen-meta">{{ generation.backend }} · {{ generation.created_at || t('adminGens.createdUnknown') }}</small>
           <p v-if="generation.last_error" class="gen-error">{{ generation.last_error }}</p>
           <LifecycleTimeline :generation="generation" />
         </div>
         <GenerationActions :generation="generation" :busy="busy" @action="action" />
       </article>
-      <div v-if="!generations.length" class="empty">暂无 Generation。</div>
+      <div v-if="!generations.length" class="empty">{{ t('adminGens.empty') }}</div>
     </div>
 
     <pre v-if="diff" class="diff mono">{{ diff }}</pre>
 
     <ConfirmDialog
       :open="Boolean(pending)"
-      :title="pending?.kind === 'promote' ? '提升这个 Generation？' : '回滚到这个 Generation？'"
-      :description="pending?.kind === 'promote' ? '提升会改变当前知识库的活动指针，请确认校验结果和影响范围。' : '回滚会改变当前知识库的活动指针，请确认这是经过验证的安全代际。'"
-      :confirm-label="pending?.kind === 'promote' ? '确认 Promote' : '确认 Rollback'"
+      :title="pending?.kind === 'promote' ? t('adminGens.promoteTitle') : t('adminGens.rollbackTitle')"
+      :description="pending?.kind === 'promote' ? t('adminGens.promoteDesc') : t('adminGens.rollbackDesc')"
+      :confirm-label="pending?.kind === 'promote' ? t('adminGens.promoteConfirm') : t('adminGens.rollbackConfirm')"
       @cancel="pending = null"
       @confirm="confirmAction"
     />

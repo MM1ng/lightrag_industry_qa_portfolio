@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, useTemplateRef, watch } from 'vue'
+import { useI18n } from '../i18n'
 import { getFocusableElements, trapTabKey } from '../utils/focus'
+
+const { t } = useI18n()
 
 const props = defineProps<{ open: boolean; title: string; description: string; confirmLabel?: string }>()
 const emit = defineEmits<{ confirm: []; cancel: [] }>()
@@ -64,12 +67,12 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <div v-if="open" class="dialog-backdrop" role="presentation" @click.self="emit('cancel')">
       <section ref="dialogRef" tabindex="-1" class="dialog" role="dialog" aria-modal="true" :aria-label="title">
-        <p class="dialog-kicker mono">需要确认</p>
+        <p class="dialog-kicker mono">{{ t('dialog.kicker') }}</p>
         <h2>{{ title }}</h2>
         <p class="dialog-description">{{ description }}</p>
         <div class="dialog-actions">
-          <button ref="cancelButton" type="button" class="button button--quiet" @click="emit('cancel')">取消</button>
-          <button type="button" class="button button--primary" @click="emit('confirm')">{{ confirmLabel ?? '确认' }}</button>
+          <button ref="cancelButton" type="button" class="button button--quiet" @click="emit('cancel')">{{ t('dialog.cancel') }}</button>
+          <button type="button" class="button button--primary" @click="emit('confirm')">{{ confirmLabel ?? t('dialog.confirm') }}</button>
         </div>
       </section>
     </div>

@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ApiClient, ApiClientError } from '../../api/client'
 import { useSessionStore } from '../../app/stores/session'
 import DocumentPreviewDialog from '../../components/admin/DocumentPreviewDialog.vue'
+import { useI18n } from '../../i18n'
 import type { DocumentSummary, KnowledgeBaseDetail } from '../../types/api'
+
+const { t } = useI18n()
 
 const props = defineProps<{ kbId: string }>()
 const session = useSessionStore()
@@ -18,19 +21,19 @@ const offset = ref(0)
 const total = ref(0)
 let inFlight: AbortController | undefined
 
-const statusLabels: Record<string, string> = {
-  pending: '待处理',
-  parsing: '解析中',
-  parsed: '已解析',
-  indexing: '索引中',
-  indexed: '已索引',
-  failed: '处理失败',
-  inactive: '未启用',
-  active: '已启用',
-  uploaded: '已上传',
-  deleted: '已删除',
-  done: '已完成',
-}
+const statusLabels = computed<Record<string, string>>(() => ({
+  pending: t('docStatus.pending'),
+  parsing: t('docStatus.parsing'),
+  parsed: t('docStatus.parsed'),
+  indexing: t('docStatus.indexing'),
+  indexed: t('docStatus.indexed'),
+  failed: t('docStatus.failed'),
+  inactive: t('docStatus.inactive'),
+  active: t('docStatus.active'),
+  uploaded: t('docStatus.uploaded'),
+  deleted: t('docStatus.deleted'),
+  done: t('docStatus.done'),
+}))
 
 async function loadPage(nextOffset: number) {
   inFlight?.abort()
@@ -54,10 +57,10 @@ async function loadPage(nextOffset: number) {
     if (controller.signal.aborted) return
     const status = cause instanceof ApiClientError ? cause.status : null
     error.value = status === 401 || status === 403
-      ? '无法读取文档，请重新验证管理员凭据。'
+      ? t('adminContents.errAuth')
       : status === 404
-        ? '这个知识库不存在或已不可用。'
-        : '文档暂时无法读取，请重试。'
+        ? t('adminContents.errNotFound')
+        : t('adminContents.errOther')
   } finally {
     if (inFlight === controller) loading.value = false
   }
@@ -80,39 +83,39 @@ onBeforeUnmount(() => inFlight?.abort())
 
 <template>
   <section class="admin-page contents-page">
-    <RouterLink class="back" to="/admin/knowledge-bases">← 返回知识库</RouterLink>
+    <RouterLink class="back" to="/admin/knowledge-bases">{{ t('adminContents.back') }}</RouterLink>
 
     <header class="heading">
       <div>
-        <span class="eyebrow">知识库 / 文档清单</span>
-        <h1>{{ knowledgeBase?.name ?? '查看知识库内容' }}</h1>
-        <p>{{ knowledgeBase?.description || '查看此知识库中的文档及索引状态；点击文档可预览原始 PDF。' }}</p>
+        <span class="eyebrow">{{ t('adminContents.eyebrow') }}</span>
+        <h1>{{ knowledgeBase?.name ?? t('adminContents.fallbackTitle') }}</h1>
+        <p>{{ knowledgeBase?.description || t('adminContents.fallbackDesc') }}</p>
       </div>
-      <span v-if="knowledgeBase" class="document-count">共 {{ total }} 份</span>
+      <span v-if="knowledgeBase" class="document-count">{{ t('adminContents.totalCount', { total }) }}</span>
     </header>
 
     <section class="contents-panel" aria-labelledby="documents-title">
       <div class="panel-heading">
-        <h2 id="documents-title">文档清单</h2>
+        <h2 id="documents-title">{{ t('adminContents.panelTitle') }}</h2>
       </div>
 
-      <p v-if="loading" class="panel-state" role="status">正在读取文档…</p>
+      <p v-if="loading" class="panel-state" role="status">{{ t('adminContents.loading') }}</p>
       <div v-else-if="error" class="panel-state">
         <p class="error" role="alert">{{ error }}</p>
-        <button class="secondary" type="button" @click="loadPage(offset)">重试</button>
+        <button class="secondary" type="button" @click="loadPage(offset)">{{ t('topbar.retry') }}</button>
       </div>
       <p v-else-if="!documents.length" class="panel-state" role="status">
-        {{ offset > 0 ? '这一页没有文档。' : '此知识库暂无文档。' }}
+        {{ offset > 0 ? t('adminContents.emptyPage') : t('adminContents.emptyAll') }}
       </p>
 
       <div v-else class="contents-table" tabindex="0" role="region" aria-labelledby="documents-title">
         <table aria-labelledby="documents-title">
           <thead>
             <tr>
-              <th scope="col">文档名称</th>
-              <th scope="col">处理状态</th>
-              <th scope="col">登记页数</th>
-              <th scope="col">索引片段</th>
+              <th scope="col">{{ t('adminContents.colName') }}</th>
+              <th scope="col">{{ t('adminContents.colStatus') }}</th>
+              <th scope="col">{{ t('adminContents.colPages') }}</th>
+              <th scope="col">{{ t('adminContents.colChunks') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -121,20 +124,20 @@ onBeforeUnmount(() => inFlight?.abort())
                 <button
                   class="preview-link"
                   type="button"
-                  :aria-label="'预览：' + doc.original_file_name"
+                  :aria-label="t('adminContents.previewAria', { name: doc.original_file_name })"
                   aria-haspopup="dialog"
                   @click="previewDocument = doc"
                 >
                   <span>{{ doc.original_file_name }}</span>
-                  <span class="preview-tag">预览</span>
+                  <span class="preview-tag">{{ t('adminContents.previewTag') }}</span>
                 </button>
-                <small class="mono">版本 v{{ doc.version }}</small>
+                <small class="mono">{{ t('adminContents.version', { version: doc.version }) }}</small>
               </th>
               <td>
                 <span class="status-pill" :class="{ 'status-pill--fail': doc.status === 'failed' }">
                   {{ statusLabels[doc.status] ?? doc.status }}
                 </span>
-                <small v-if="doc.index_status">索引：{{ statusLabels[doc.index_status] ?? doc.index_status }}</small>
+                <small v-if="doc.index_status">{{ t('adminContents.indexLabel', { status: statusLabels[doc.index_status] ?? doc.index_status }) }}</small>
               </td>
               <td class="mono">{{ doc.page_count ?? '—' }}</td>
               <td class="mono">{{ doc.child_chunk_count ?? '—' }}</td>
@@ -143,23 +146,23 @@ onBeforeUnmount(() => inFlight?.abort())
         </table>
       </div>
 
-      <nav v-if="offset > 0 || offset + pageSize < total" class="pagination" aria-label="文档分页">
+      <nav v-if="offset > 0 || offset + pageSize < total" class="pagination" :aria-label="t('adminContents.paginationAria')">
         <button
           class="secondary"
           type="button"
           :disabled="loading || offset === 0"
           @click="loadPage(offset - pageSize)"
         >
-          上一页
+          {{ t('adminContents.prevPage') }}
         </button>
-        <span class="mono" aria-live="polite">第 {{ Math.floor(offset / pageSize) + 1 }} 页</span>
+        <span class="mono" aria-live="polite">{{ t('adminContents.pageNum', { page: Math.floor(offset / pageSize) + 1 }) }}</span>
         <button
           class="secondary"
           type="button"
           :disabled="loading || offset + pageSize >= total"
           @click="loadPage(offset + pageSize)"
         >
-          下一页
+          {{ t('adminContents.nextPage') }}
         </button>
       </nav>
     </section>

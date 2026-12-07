@@ -2,7 +2,10 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { ApiClient, ApiClientError } from '../../api/client'
 import { useSessionStore } from '../../app/stores/session'
+import { useI18n } from '../../i18n'
 import type { UpdateJob } from '../../types/api'
+
+const { t } = useI18n()
 
 const session = useSessionStore()
 const client = new ApiClient('', () => session.adminToken)
@@ -25,7 +28,7 @@ async function load() {
   try {
     jobs.value = await client.listUpdateJobs(kbId.value)
   } catch (cause) {
-    error.value = cause instanceof ApiClientError ? cause.message : '任务列表暂时无法读取。'
+    error.value = cause instanceof ApiClientError ? cause.message : t('adminJobs.errLoad')
   } finally {
     loading.value = false
   }
@@ -39,33 +42,33 @@ onMounted(load)
   <section class="admin-page">
     <div class="heading">
       <div>
-        <span class="eyebrow">ADMIN / UPDATE JOBS</span>
-        <h1>更新任务</h1>
-        <p>跟踪文档解析、索引和 Generation 更新的安全状态。</p>
+        <span class="eyebrow">{{ t('adminJobs.eyebrow') }}</span>
+        <h1>{{ t('adminJobs.title') }}</h1>
+        <p>{{ t('adminJobs.desc') }}</p>
       </div>
-      <button type="button" class="refresh" :disabled="loading || !kbId" @click="load">刷新任务</button>
+      <button type="button" class="refresh" :disabled="loading || !kbId" @click="load">{{ t('adminJobs.refresh') }}</button>
     </div>
 
-    <p v-if="!kbId" class="empty">请先在顶部选择知识库。</p>
+    <p v-if="!kbId" class="empty">{{ t('adminJobs.selectKbFirst') }}</p>
     <p v-else-if="error" class="error" role="alert">{{ error }}</p>
 
     <div v-else class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>任务</th>
-            <th>操作</th>
-            <th>阶段</th>
-            <th>状态</th>
-            <th>重试</th>
-            <th>错误码</th>
+            <th>{{ t('adminJobs.colJob') }}</th>
+            <th>{{ t('adminJobs.colOp') }}</th>
+            <th>{{ t('adminJobs.colStage') }}</th>
+            <th>{{ t('adminJobs.colStatus') }}</th>
+            <th>{{ t('adminJobs.colRetry') }}</th>
+            <th>{{ t('adminJobs.colError') }}</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="job in jobs" :key="job.job_id">
             <td>
               <strong class="job-id mono">{{ job.job_id.slice(0, 12) }}</strong>
-              <small>{{ job.document_id || '知识库级任务' }}</small>
+              <small>{{ job.document_id || t('adminJobs.kbLevelJob') }}</small>
             </td>
             <td class="mono">{{ job.operation }}</td>
             <td class="mono">{{ job.current_stage || '—' }}</td>
@@ -76,7 +79,7 @@ onMounted(load)
             <td class="mono" :class="{ 'error-code': Boolean(job.error_code) }">{{ job.error_code || '—' }}</td>
           </tr>
           <tr v-if="!jobs.length">
-            <td colspan="6" class="empty-cell">暂无更新任务。</td>
+            <td colspan="6" class="empty-cell">{{ t('adminJobs.empty') }}</td>
           </tr>
         </tbody>
       </table>

@@ -113,4 +113,43 @@ describe('WorkspaceLayout mobile drawer focus and picker label', () => {
     expect(visualValue.getAttribute('aria-hidden')).toBe('true')
     expect(select.selectedOptions[0]?.textContent?.trim()).toBe('Demo Bootstrap KB 2')
   })
+
+  it('renders top-right language switcher defaulting to 中文 and switches project labels to English', async () => {
+    const router = createTestRouter()
+    await router.push('/chat')
+    await router.isReady()
+
+    const wrapper = mount(WorkspaceLayout, {
+      global: { plugins: [router] },
+      attachTo: document.body,
+    })
+
+    await vi.waitFor(() => expect(wrapper.text()).toContain('API 就绪'))
+
+    const langSelect = wrapper.get('#locale-picker-select').element as HTMLSelectElement
+    const options = Array.from(langSelect.options).map((opt) => ({
+      value: opt.value,
+      text: opt.textContent?.trim(),
+    }))
+
+    expect(langSelect.value).toBe('zh')
+    expect(options).toEqual([
+      { value: 'zh', text: '中文' },
+      { value: 'en', text: 'English' },
+    ])
+    expect(wrapper.text()).toContain('智能问答')
+    expect(wrapper.text()).toContain('知识图谱')
+    expect(wrapper.text()).toContain('当前知识库')
+
+    await wrapper.get('#locale-picker-select').setValue('en')
+    await nextTick()
+
+    expect(langSelect.value).toBe('en')
+    expect(document.documentElement.lang).toBe('en')
+    expect(wrapper.text()).toContain('Document QA')
+    expect(wrapper.text()).toContain('Knowledge Graph')
+    expect(wrapper.text()).toContain('Knowledge Base')
+    expect(wrapper.text()).toContain('API Ready')
+    expect(wrapper.text()).toContain('Dark Mode')
+  })
 })

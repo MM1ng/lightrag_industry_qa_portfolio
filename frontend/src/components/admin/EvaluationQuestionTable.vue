@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
+import { useI18n } from '../../i18n'
 import type { EvaluationComparison, EvaluationQuestion, EvaluationResult } from '../../types/api'
 
 const props = defineProps<{ result: EvaluationResult | null; comparison: EvaluationComparison }>()
+const { t } = useI18n()
 const filter = shallowRef<'all' | 'positive' | 'negative' | 'changed'>('all')
 const expanded = shallowRef<string | null>(null)
 
@@ -29,9 +31,9 @@ function toggle(id: string) {
 
 function answerSummary(row: EvaluationQuestion): string {
   if (row.answer) return row.answer
-  if (!row.expects_evidence && row.negative_case_passed) return '正确拒答'
-  if (row.answer_sha256) return `未记录答案明文（摘要 ${String(row.answer_sha256).slice(0, 12)}）`
-  return '未返回答案'
+  if (!row.expects_evidence && row.negative_case_passed) return t('evalQuestions.ansRefused')
+  if (row.answer_sha256) return t('evalQuestions.ansDigest', { hash: String(row.answer_sha256).slice(0, 12) })
+  return t('evalQuestions.ansEmpty')
 }
 </script>
 
@@ -39,16 +41,16 @@ function answerSummary(row: EvaluationQuestion): string {
   <section class="questions" aria-labelledby="questions-title">
     <div class="section-head">
       <div>
-        <span class="eyebrow">CANONICAL / {{ result?.metrics.question_count ?? 0 }} QUESTIONS</span>
-        <h2 id="questions-title">题目明细</h2>
+        <span class="eyebrow">{{ t('evalQuestions.eyebrow', { count: Number(result?.metrics.question_count ?? 0) }) }}</span>
+        <h2 id="questions-title">{{ t('evalQuestions.title') }}</h2>
       </div>
-      <div class="filters" role="group" aria-label="题目筛选">
+      <div class="filters" role="group" :aria-label="t('evalQuestions.filterAria')">
         <button
           v-for="item in [
-            { key: 'all', label: '全部' },
-            { key: 'positive', label: 'Positive' },
-            { key: 'negative', label: 'Negative' },
-            { key: 'changed', label: '有变化' },
+            { key: 'all', label: t('evalQuestions.filterAll') },
+            { key: 'positive', label: t('evalQuestions.filterPositive') },
+            { key: 'negative', label: t('evalQuestions.filterNegative') },
+            { key: 'changed', label: t('evalQuestions.filterChanged') },
           ]"
           :key="item.key"
           type="button"
@@ -60,18 +62,18 @@ function answerSummary(row: EvaluationQuestion): string {
       </div>
     </div>
 
-    <div v-if="!rows.length" class="empty-box">暂无匹配题目。</div>
+    <div v-if="!rows.length" class="empty-box">{{ t('evalQuestions.empty') }}</div>
     <div v-else class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th scope="col">ID</th>
-            <th scope="col">问题</th>
-            <th scope="col">类型</th>
-            <th scope="col">结果</th>
-            <th scope="col">Citation</th>
-            <th scope="col">Trace</th>
-            <th scope="col"><span class="sr-only">详情</span></th>
+            <th scope="col">{{ t('evalQuestions.colId') }}</th>
+            <th scope="col">{{ t('evalQuestions.colQuery') }}</th>
+            <th scope="col">{{ t('evalQuestions.colType') }}</th>
+            <th scope="col">{{ t('evalQuestions.colResult') }}</th>
+            <th scope="col">{{ t('evalQuestions.colCitation') }}</th>
+            <th scope="col">{{ t('evalQuestions.colTrace') }}</th>
+            <th scope="col"><span class="sr-only">{{ t('evalQuestions.colDetail') }}</span></th>
           </tr>
         </thead>
         <tbody>
@@ -84,7 +86,7 @@ function answerSummary(row: EvaluationQuestion): string {
                 <span class="pill">{{ item.row.answer_status ?? (item.row.negative_case_passed ? 'refused' : 'unknown') }}</span>
               </td>
               <td class="mono">{{ item.row.citation_trace?.length ?? 0 }}</td>
-              <td>{{ item.row.trace_complete ? '完整' : '缺失' }}</td>
+              <td>{{ item.row.trace_complete ? t('evalQuestions.traceComplete') : t('evalQuestions.traceMissing') }}</td>
               <td>
                 <button
                   type="button"
@@ -92,7 +94,7 @@ function answerSummary(row: EvaluationQuestion): string {
                   :aria-expanded="expanded === questionId(item.row)"
                   @click="toggle(questionId(item.row))"
                 >
-                  {{ expanded === questionId(item.row) ? '收起' : '展开' }}
+                  {{ expanded === questionId(item.row) ? t('evalQuestions.collapse') : t('evalQuestions.expand') }}
                 </button>
               </td>
             </tr>
@@ -100,18 +102,18 @@ function answerSummary(row: EvaluationQuestion): string {
               <td colspan="7">
                 <div class="detail-content">
                   <h3>{{ item.row.query ?? item.row.question }}</h3>
-                  <p><strong>Answer status：</strong>{{ item.row.answer_status ?? '未提供' }}</p>
-                  <p><strong>答案：</strong>{{ answerSummary(item.row) }}</p>
+                  <p><strong>{{ t('evalQuestions.detailStatus') }}</strong>{{ item.row.answer_status ?? t('evalQuestions.unprovided') }}</p>
+                  <p><strong>{{ t('evalQuestions.detailAnswer') }}</strong>{{ answerSummary(item.row) }}</p>
                   <p>
-                    <strong>Citation：</strong>
-                    {{ item.row.citation_trace?.map((c) => `${c.document_name ?? '未知文档'} · p.${c.page ?? '?'}`).join('；') || '无 citation' }}
+                    <strong>{{ t('evalQuestions.detailCitation') }}</strong>
+                    {{ item.row.citation_trace?.map((c) => `${c.document_name ?? t('evalQuestions.unknownDoc')} · p.${c.page ?? '?'}`).join('；') || t('evalQuestions.noCitation') }}
                   </p>
                   <p>
-                    <strong>Trace：</strong>
-                    {{ item.row.trace_complete ? '可读取且完整' : '不完整或未记录' }} · <span class="mono">{{ item.row.latency_ms ?? 0 }} ms</span>
+                    <strong>{{ t('evalQuestions.detailTrace') }}</strong>
+                    {{ item.row.trace_complete ? t('evalQuestions.traceReadable') : t('evalQuestions.traceIncomplete') }} · <span class="mono">{{ item.row.latency_ms ?? 0 }} ms</span>
                   </p>
                   <details>
-                    <summary>查看原始 trace</summary>
+                    <summary>{{ t('evalQuestions.rawTrace') }}</summary>
                     <pre class="mono">{{ JSON.stringify(item.row, null, 2) }}</pre>
                   </details>
                 </div>

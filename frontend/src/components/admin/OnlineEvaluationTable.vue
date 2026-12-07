@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { reactive, shallowRef } from 'vue'
+import { computed, reactive, shallowRef } from 'vue'
+import { useI18n } from '../../i18n'
 import type { FeedbackReviewInput, OnlineEvaluationRecord } from '../../types/api'
 import type { OnlineEvaluationFilters } from '../../composables/useOnlineEvaluation'
+
+const { t, isEnglish } = useI18n()
 
 const props = defineProps<{
   records: OnlineEvaluationRecord[]
@@ -25,42 +28,42 @@ const emit = defineEmits<{
 const expandedId = shallowRef<string | null>(null)
 const reviewDrafts = reactive<Record<string, FeedbackReviewInput>>({})
 
-const answerStatusLabels: Record<string, string> = {
-  answered: '已回答',
-  insufficient_evidence: '证据不足',
-  refused: '安全拒答',
-}
+const answerStatusLabels = computed<Record<string, string>>(() => ({
+  answered: t('onlineTable.statusAnswered'),
+  insufficient_evidence: t('onlineTable.statusInsufficient'),
+  refused: t('onlineTable.statusRefused'),
+}))
 
-const feedbackReasonLabels: Record<string, string> = {
-  answer_incorrect: '回答不准确',
-  citation_unsupported: '引用不支撑',
-  answer_incomplete: '回答不完整',
-  answer_not_found: '未找到答案',
-  false_refusal: '误拒答',
-  unsafe_or_unnecessary_answer: '越界回答',
-  response_too_slow: '响应过慢',
-  other: '其他',
-}
+const feedbackReasonLabels = computed<Record<string, string>>(() => ({
+  answer_incorrect: t('onlineTable.fbIncorrect'),
+  citation_unsupported: t('onlineTable.fbUnsupported'),
+  answer_incomplete: t('onlineTable.fbIncomplete'),
+  answer_not_found: t('onlineTable.fbNotFound'),
+  false_refusal: t('onlineTable.fbFalseRefusal'),
+  unsafe_or_unnecessary_answer: t('onlineTable.fbUnsafe'),
+  response_too_slow: t('onlineTable.fbSlow'),
+  other: t('onlineTable.fbOther'),
+}))
 
-const rootCauseOptions = [
-  { value: '', label: '未标注' },
-  { value: 'retrieval_failure', label: '召回失败 (retrieval_failure)' },
-  { value: 'rerank_failure', label: '重排失败 (rerank_failure)' },
-  { value: 'answer_generation_failure', label: '生成错误 (answer_generation_failure)' },
-  { value: 'citation_failure', label: '引用绑定问题 (citation_failure)' },
-  { value: 'refusal_failure', label: '拒答策略失误 (refusal_failure)' },
-  { value: 'knowledge_gap', label: '文档未覆盖 (knowledge_gap)' },
-  { value: 'question_unclear', label: '提问表述不清 (question_unclear)' },
-  { value: 'unknown', label: '其他原因 (unknown)' },
-]
+const rootCauseOptions = computed(() => [
+  { value: '', label: t('onlineTable.unlabeled') },
+  { value: 'retrieval_failure', label: t('onlineTable.rcRetrieval') },
+  { value: 'rerank_failure', label: t('onlineTable.rcRerank') },
+  { value: 'answer_generation_failure', label: t('onlineTable.rcGeneration') },
+  { value: 'citation_failure', label: t('onlineTable.rcCitation') },
+  { value: 'refusal_failure', label: t('onlineTable.rcRefusal') },
+  { value: 'knowledge_gap', label: t('onlineTable.rcGap') },
+  { value: 'question_unclear', label: t('onlineTable.rcUnclear') },
+  { value: 'unknown', label: t('onlineTable.rcUnknown') },
+])
 
-const reviewChoices = [
-  { value: '', label: '未标注' },
-  { value: 'true', label: '符合 (true)' },
-  { value: 'false', label: '不符合 (false)' },
-  { value: 'not_applicable', label: '不适用 (N/A)' },
-  { value: 'unknown', label: '待确认 (unknown)' },
-]
+const reviewChoices = computed(() => [
+  { value: '', label: t('onlineTable.unlabeled') },
+  { value: 'true', label: t('onlineTable.choiceTrue') },
+  { value: 'false', label: t('onlineTable.choiceFalse') },
+  { value: 'not_applicable', label: t('onlineTable.choiceNA') },
+  { value: 'unknown', label: t('onlineTable.choiceUnknown') },
+])
 
 function toggleExpand(record: OnlineEvaluationRecord) {
   if (expandedId.value === record.id) {
@@ -100,22 +103,22 @@ function hasReview(record: OnlineEvaluationRecord): boolean {
 function formatTime(iso?: string | null): string {
   if (!iso) return '—'
   const date = new Date(iso)
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString('zh-CN')
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString(isEnglish.value ? 'en-US' : 'zh-CN')
 }
 
 function feedbackText(record: OnlineEvaluationRecord): string {
-  if (record.feedback_type === 'helpful') return '有帮助'
+  if (record.feedback_type === 'helpful') return t('onlineTable.optHelpful')
   if (record.feedback_type === 'unhelpful') {
-    const reason = record.feedback_reason ? (feedbackReasonLabels[record.feedback_reason] ?? record.feedback_reason) : ''
-    return reason ? `需改进 · ${reason}` : '需改进'
+    const reason = record.feedback_reason ? (feedbackReasonLabels.value[record.feedback_reason] ?? record.feedback_reason) : ''
+    return reason ? t('onlineTable.feedbackNeedImprove', { reason }) : t('onlineTable.feedbackNeedImproveBare')
   }
   return '—'
 }
 
 function scoreLabel(record: OnlineEvaluationRecord): string {
   const ev = record.online_evaluation
-  if (!ev) return '未评测'
-  if (ev.status === 'failed') return '评测失败'
+  if (!ev) return t('onlineTable.optUnscored')
+  if (ev.status === 'failed') return t('onlineTable.optFailed')
   const score = ev.overall_score !== null && ev.overall_score !== undefined ? ev.overall_score.toFixed(2) : '—'
   return `${String(ev.verdict ?? 'done').toUpperCase()} ${score}`
 }
@@ -134,81 +137,81 @@ function scoreBadgeClass(record: OnlineEvaluationRecord): string {
   <section class="online-table" aria-labelledby="online-records-title">
     <div class="section-head">
       <div>
-        <span class="eyebrow">REAL CONVERSATION SAMPLES · {{ total }}</span>
-        <h2 id="online-records-title">真实对话样本与复核明细</h2>
+        <span class="eyebrow">{{ t('onlineTable.eyebrow', { total }) }}</span>
+        <h2 id="online-records-title">{{ t('onlineTable.title') }}</h2>
       </div>
 
       <div class="filter-bar">
         <label>
-          <span>用户反馈</span>
+          <span>{{ t('onlineTable.filterFeedback') }}</span>
           <select
-            aria-label="筛选用户反馈"
+            :aria-label="t('onlineTable.filterFeedbackAria')"
             :value="filters.feedbackType"
             @change="emit('updateFilters', { feedbackType: ($event.target as HTMLSelectElement).value })"
           >
-            <option value="">全部</option>
-            <option value="unhelpful">仅需改进</option>
-            <option value="helpful">有帮助</option>
-            <option value="none">无反馈</option>
+            <option value="">{{ t('onlineTable.optAll') }}</option>
+            <option value="unhelpful">{{ t('onlineTable.optUnhelpful') }}</option>
+            <option value="helpful">{{ t('onlineTable.optHelpful') }}</option>
+            <option value="none">{{ t('onlineTable.optNoFeedback') }}</option>
           </select>
         </label>
         <label>
-          <span>AI 评测状态</span>
+          <span>{{ t('onlineTable.filterEval') }}</span>
           <select
-            aria-label="筛选 AI 评测状态"
+            :aria-label="t('onlineTable.filterEvalAria')"
             :value="filters.evalStatus"
             @change="emit('updateFilters', { evalStatus: ($event.target as HTMLSelectElement).value })"
           >
-            <option value="">全部</option>
-            <option value="unscored">未评测</option>
-            <option value="completed">已完成</option>
-            <option value="failed">评测失败</option>
+            <option value="">{{ t('onlineTable.optAll') }}</option>
+            <option value="unscored">{{ t('onlineTable.optUnscored') }}</option>
+            <option value="completed">{{ t('onlineTable.optCompleted') }}</option>
+            <option value="failed">{{ t('onlineTable.optFailed') }}</option>
           </select>
         </label>
         <label>
-          <span>AI 判定</span>
+          <span>{{ t('onlineTable.filterVerdict') }}</span>
           <select
-            aria-label="筛选 AI 判定"
+            :aria-label="t('onlineTable.filterVerdictAria')"
             :value="filters.verdict"
             @change="emit('updateFilters', { verdict: ($event.target as HTMLSelectElement).value })"
           >
-            <option value="">全部</option>
+            <option value="">{{ t('onlineTable.optAll') }}</option>
             <option value="pass">PASS</option>
             <option value="warn">WARN</option>
             <option value="fail">FAIL</option>
           </select>
         </label>
         <label>
-          <span>回答状态</span>
+          <span>{{ t('onlineTable.filterAnswer') }}</span>
           <select
-            aria-label="筛选回答状态"
+            :aria-label="t('onlineTable.filterAnswerAria')"
             :value="filters.answerStatus"
             @change="emit('updateFilters', { answerStatus: ($event.target as HTMLSelectElement).value })"
           >
-            <option value="">全部</option>
-            <option value="answered">已回答</option>
-            <option value="insufficient_evidence">证据不足</option>
-            <option value="refused">安全拒答</option>
+            <option value="">{{ t('onlineTable.optAll') }}</option>
+            <option value="answered">{{ t('onlineTable.statusAnswered') }}</option>
+            <option value="insufficient_evidence">{{ t('onlineTable.statusInsufficient') }}</option>
+            <option value="refused">{{ t('onlineTable.statusRefused') }}</option>
           </select>
         </label>
       </div>
     </div>
 
-    <div v-if="loading && !records.length" class="empty-box">正在加载真实对话记录…</div>
-    <div v-else-if="!records.length" class="empty-box">当前筛选条件下暂无对话记录。</div>
+    <div v-if="loading && !records.length" class="empty-box">{{ t('onlineTable.loading') }}</div>
+    <div v-else-if="!records.length" class="empty-box">{{ t('onlineTable.empty') }}</div>
 
     <div v-else class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th scope="col">时间</th>
-            <th scope="col">用户问题</th>
-            <th scope="col">状态</th>
-            <th scope="col">用户反馈</th>
-            <th scope="col">引用</th>
-            <th scope="col">AI 评分</th>
-            <th scope="col">人工复核</th>
-            <th scope="col"><span class="sr-only">操作</span></th>
+            <th scope="col">{{ t('onlineTable.colTime') }}</th>
+            <th scope="col">{{ t('onlineTable.colQuestion') }}</th>
+            <th scope="col">{{ t('onlineTable.colStatus') }}</th>
+            <th scope="col">{{ t('onlineTable.colFeedback') }}</th>
+            <th scope="col">{{ t('onlineTable.colCitations') }}</th>
+            <th scope="col">{{ t('onlineTable.colScore') }}</th>
+            <th scope="col">{{ t('onlineTable.colReview') }}</th>
+            <th scope="col"><span class="sr-only">{{ t('onlineTable.colActions') }}</span></th>
           </tr>
         </thead>
         <tbody>
@@ -234,7 +237,7 @@ function scoreBadgeClass(record: OnlineEvaluationRecord): string {
               </td>
               <td>
                 <span class="pill" :class="hasReview(record) ? 'badge--pass' : 'badge--neutral'">
-                  {{ hasReview(record) ? '已复核' : '待复核' }}
+                  {{ hasReview(record) ? t('onlineTable.reviewed') : t('onlineTable.pendingReview') }}
                 </span>
               </td>
               <td class="actions-cell">
@@ -244,7 +247,7 @@ function scoreBadgeClass(record: OnlineEvaluationRecord): string {
                   :disabled="!judgeConfigured || Boolean(evaluatingIds[record.id])"
                   @click="emit('evaluateOne', record.id, Boolean(record.online_evaluation))"
                 >
-                  {{ evaluatingIds[record.id] ? '评分中…' : record.online_evaluation ? '重评' : 'AI 评测' }}
+                  {{ evaluatingIds[record.id] ? t('onlineTable.scoring') : record.online_evaluation ? t('onlineTable.rescore') : t('onlineTable.aiEval') }}
                 </button>
                 <button
                   type="button"
@@ -252,7 +255,7 @@ function scoreBadgeClass(record: OnlineEvaluationRecord): string {
                   :aria-expanded="expandedId === record.id"
                   @click="toggleExpand(record)"
                 >
-                  {{ expandedId === record.id ? '收起' : '详情' }}
+                  {{ expandedId === record.id ? t('onlineTable.collapse') : t('onlineTable.detail') }}
                 </button>
               </td>
             </tr>
@@ -261,9 +264,9 @@ function scoreBadgeClass(record: OnlineEvaluationRecord): string {
               <td colspan="8">
                 <div class="detail-grid">
                   <div class="detail-block">
-                    <h3>问答快照与检索依据</h3>
-                    <p><strong>完整问题：</strong>{{ record.question }}</p>
-                    <p><strong>系统回答：</strong>{{ record.answer }}</p>
+                    <h3>{{ t('onlineTable.snapshotHeading') }}</h3>
+                    <p><strong>{{ t('onlineTable.fullQuestion') }}</strong>{{ record.question }}</p>
+                    <p><strong>{{ t('onlineTable.systemAnswer') }}</strong>{{ record.answer }}</p>
                     <p class="meta-line mono">
                       request_id={{ record.request_id }}
                       <template v-if="record.latency_ms !== null && record.latency_ms !== undefined">
@@ -272,7 +275,7 @@ function scoreBadgeClass(record: OnlineEvaluationRecord): string {
                     </p>
                     <div v-if="record.citations.length" class="chips">
                       <span v-for="(c, idx) in record.citations" :key="idx" class="chip mono">
-                        {{ c.document_name ?? c.source_file ?? '文档' }} p.{{ c.page ?? c.page_number ?? '?' }}
+                        {{ c.document_name ?? c.source_file ?? 'doc' }} p.{{ c.page ?? c.page_number ?? '?' }}
                       </span>
                     </div>
                     <div v-if="record.retrieved_chunks.length" class="chunks">
@@ -284,23 +287,23 @@ function scoreBadgeClass(record: OnlineEvaluationRecord): string {
                   </div>
 
                   <div class="detail-block">
-                    <h3>AI 裁判评分结果</h3>
+                    <h3>{{ t('onlineTable.aiHeading') }}</h3>
                     <template v-if="record.online_evaluation?.status === 'completed'">
                       <div class="ai-scores">
                         <div class="ai-score-item">
-                          <span>忠实度 Faithfulness</span>
+                          <span>{{ t('onlineTable.aiFaithfulness') }}</span>
                           <strong class="mono">{{ record.online_evaluation.faithfulness_score?.toFixed(2) ?? '—' }}</strong>
                         </div>
                         <div class="ai-score-item">
-                          <span>相关性 Relevance</span>
+                          <span>{{ t('onlineTable.aiRelevance') }}</span>
                           <strong class="mono">{{ record.online_evaluation.answer_relevance_score?.toFixed(2) ?? '—' }}</strong>
                         </div>
                         <div class="ai-score-item">
-                          <span>引用支撑 CitationSupport</span>
+                          <span>{{ t('onlineTable.aiCitation') }}</span>
                           <strong class="mono">{{ record.online_evaluation.citation_support_score?.toFixed(2) ?? '—' }}</strong>
                         </div>
                         <div class="ai-score-item">
-                          <span>综合得分 / 触发方式</span>
+                          <span>{{ t('onlineTable.aiOverall') }}</span>
                           <strong class="mono">
                             {{ record.online_evaluation.overall_score?.toFixed(2) ?? '—' }} · {{ record.online_evaluation.trigger_mode }}
                           </strong>
@@ -312,56 +315,56 @@ function scoreBadgeClass(record: OnlineEvaluationRecord): string {
                       </p>
                     </template>
                     <p v-else-if="record.online_evaluation?.status === 'failed'" class="error-note">
-                      上次 AI 评测失败：{{ record.online_evaluation.error_message }}
+                      {{ t('onlineTable.aiFailed', { msg: record.online_evaluation.error_message || '' }) }}
                     </p>
-                    <p v-else class="muted-note">尚未触发 AI 评测，可点击右侧「AI 评测」按钮按需打分。</p>
+                    <p v-else class="muted-note">{{ t('onlineTable.aiPending') }}</p>
 
                     <form v-if="reviewDrafts[record.id]" class="review-form" @submit.prevent="submitDraft(record.id)">
-                      <h3>人工复核标注</h3>
+                      <h3>{{ t('onlineTable.reviewHeading') }}</h3>
                       <div class="review-fields">
                         <label>
-                          <span>答案正确</span>
+                          <span>{{ t('onlineTable.revCorrect') }}</span>
                           <select v-model="reviewDrafts[record.id].answer_correct">
                             <option v-for="opt in reviewChoices" :key="opt.value" :value="opt.value || null">{{ opt.label }}</option>
                           </select>
                         </label>
                         <label>
-                          <span>内容完整</span>
+                          <span>{{ t('onlineTable.revComplete') }}</span>
                           <select v-model="reviewDrafts[record.id].answer_complete">
                             <option v-for="opt in reviewChoices" :key="opt.value" :value="opt.value || null">{{ opt.label }}</option>
                           </select>
                         </label>
                         <label>
-                          <span>引用支撑</span>
+                          <span>{{ t('onlineTable.revCitation') }}</span>
                           <select v-model="reviewDrafts[record.id].citation_supported">
                             <option v-for="opt in reviewChoices" :key="opt.value" :value="opt.value || null">{{ opt.label }}</option>
                           </select>
                         </label>
                         <label>
-                          <span>拒答恰当</span>
+                          <span>{{ t('onlineTable.revRefusal') }}</span>
                           <select v-model="reviewDrafts[record.id].refusal_appropriate">
                             <option v-for="opt in reviewChoices" :key="opt.value" :value="opt.value || null">{{ opt.label }}</option>
                           </select>
                         </label>
                         <label>
-                          <span>根因归类</span>
+                          <span>{{ t('onlineTable.revRootCause') }}</span>
                           <select v-model="reviewDrafts[record.id].root_cause">
                             <option v-for="opt in rootCauseOptions" :key="opt.value" :value="opt.value || null">{{ opt.label }}</option>
                           </select>
                         </label>
                       </div>
                       <label class="notes-field">
-                        <span>复核备注</span>
+                        <span>{{ t('onlineTable.revNotes') }}</span>
                         <input
                           v-model="reviewDrafts[record.id].review_notes"
                           type="text"
                           maxlength="2000"
-                          placeholder="填写人工复核结论或改写建议"
+                          :placeholder="t('onlineTable.revNotesPlaceholder')"
                         >
                       </label>
                       <div class="review-actions">
                         <button type="submit" class="save-btn" :disabled="Boolean(reviewSavingIds[record.id])">
-                          {{ reviewSavingIds[record.id] ? '保存中…' : '保存复核' }}
+                          {{ reviewSavingIds[record.id] ? t('onlineTable.saving') : t('onlineTable.saveReview') }}
                         </button>
                       </div>
                     </form>
@@ -375,10 +378,10 @@ function scoreBadgeClass(record: OnlineEvaluationRecord): string {
     </div>
 
     <div v-if="total > limit" class="pager">
-      <span class="mono">显示 {{ offset + 1 }}–{{ Math.min(offset + records.length, total) }} / {{ total }} 条</span>
+      <span class="mono">{{ t('onlineTable.pagerRange', { from: offset + 1, to: Math.min(offset + records.length, total), total }) }}</span>
       <div class="pager-btns">
-        <button type="button" :disabled="offset <= 0 || loading" @click="emit('pageChange', offset - limit)">上一页</button>
-        <button type="button" :disabled="offset + limit >= total || loading" @click="emit('pageChange', offset + limit)">下一页</button>
+        <button type="button" :disabled="offset <= 0 || loading" @click="emit('pageChange', offset - limit)">{{ t('onlineTable.prevPage') }}</button>
+        <button type="button" :disabled="offset + limit >= total || loading" @click="emit('pageChange', offset + limit)">{{ t('onlineTable.nextPage') }}</button>
       </div>
     </div>
   </section>

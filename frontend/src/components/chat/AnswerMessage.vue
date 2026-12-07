@@ -2,8 +2,11 @@
 import { computed } from 'vue'
 import type { PendingAnswer } from '../../composables/useChatAnswerStream'
 import type { AssistantMessage } from '../../app/stores/session'
+import { useI18n } from '../../i18n'
 import FeedbackActions from './FeedbackActions.vue'
 import CitationTag from './CitationTag.vue'
+
+const { t } = useI18n()
 
 const props = defineProps<{ message: AssistantMessage | PendingAnswer }>()
 const emit = defineEmits<{
@@ -40,15 +43,15 @@ const uniqueClaims = computed(() => {
   })
 })
 
-const statusCopy: Record<string, string> = {
-  success: '可执行回答',
-  partial_answer: '部分回答',
-  insufficient_evidence: '证据不足',
-  safety_blocked: '安全拦截',
-  failed: '查询失败',
-  clarification_required: '需要澄清',
-  out_of_scope: '超出当前文档范围',
-}
+const statusCopy = computed<Record<string, string>>(() => ({
+  success: t('answer.statusSuccess'),
+  partial_answer: t('answer.statusPartial'),
+  insufficient_evidence: t('answer.statusInsufficient'),
+  safety_blocked: t('answer.statusSafetyBlocked'),
+  failed: t('answer.statusFailed'),
+  clarification_required: t('answer.statusClarification'),
+  out_of_scope: t('answer.statusOutOfScope'),
+}))
 
 const statusTone: Record<string, string> = {
   success: 'success',
@@ -134,11 +137,11 @@ function handleBodyClick(event: MouseEvent) {
     <header class="card-header">
       <strong v-if="preview" class="answer-progress">
         <span class="progress-dot" aria-hidden="true" />
-        {{ preview.stage === 'retrieving' ? '正在检索文档' : '正在生成 · 引用待核验' }}
+        {{ preview.stage === 'retrieving' ? t('answer.retrieving') : t('answer.generating') }}
       </strong>
       <strong v-else class="status-pill">
         <span class="status-dot" aria-hidden="true" />
-        {{ finalized?.stopped ? '已停止生成' : statusCopy[result?.status ?? ''] || '查询结果' }}
+        {{ finalized?.stopped ? t('answer.stopped') : statusCopy[result?.status ?? ''] || t('answer.statusDefault') }}
       </strong>
       <span v-if="result?.latency_ms" class="answer-latency mono">{{ result.latency_ms }} ms</span>
     </header>
@@ -148,10 +151,10 @@ function handleBodyClick(event: MouseEvent) {
         {{ result.partial_reason }}
       </div>
       <div v-if="result.status === 'insufficient_evidence'" class="state-note">
-        当前文档库没有足够证据支持可靠回答。可以换一种描述后再试。
+        {{ t('answer.insufficientNote') }}
       </div>
       <div v-if="result.status === 'safety_blocked'" class="state-note">
-        这个问题涉及高风险操作，系统不会提供可能导致误操作的步骤。请以官方安全规范和授权流程为准。
+        {{ t('answer.safetyNote') }}
       </div>
     </template>
 
@@ -165,7 +168,7 @@ function handleBodyClick(event: MouseEvent) {
 
     <template v-if="result && finalized">
       <div v-if="uniqueClaims.length" class="claims">
-        <span class="section-label mono">核验要点</span>
+        <span class="section-label mono">{{ t('answer.claimsLabel') }}</span>
         <p v-for="claim in uniqueClaims" :key="claim.claim_id">
           {{ claim.text }}
           <button
@@ -181,7 +184,7 @@ function handleBodyClick(event: MouseEvent) {
       </div>
 
       <div v-if="result.citations.length" class="citations">
-        <span class="section-label mono">依据来源</span>
+        <span class="section-label mono">{{ t('answer.citationsLabel') }}</span>
         <div class="citation-list">
           <CitationTag
             v-for="(citation, index) in result.citations"
@@ -208,7 +211,7 @@ function handleBodyClick(event: MouseEvent) {
           class="retry-link"
           @click="emit('retry', finalized.question)"
         >
-          重新查询 ↗
+          {{ t('answer.retryQuery') }}
         </button>
       </div>
     </template>

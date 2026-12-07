@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useI18n } from '../../i18n'
 import type { EvaluationComparison, EvaluationGeneration, EvaluationResult } from '../../types/api'
 
 defineProps<{
@@ -7,44 +8,46 @@ defineProps<{
   comparisonGeneration: EvaluationGeneration | null
   comparison: EvaluationComparison
 }>()
+
+const { t } = useI18n()
 </script>
 
 <template>
   <section class="comparison" aria-labelledby="comparison-title">
     <div class="section-head">
       <div>
-        <span class="eyebrow">GENERATION / DIFF</span>
-        <h2 id="comparison-title">Generation 对比</h2>
+        <span class="eyebrow">{{ t('evalCompare.eyebrow') }}</span>
+        <h2 id="comparison-title">{{ t('evalCompare.title') }}</h2>
       </div>
       <span class="compare-status" :class="comparison.status">
-        {{ comparison.status === 'comparable' ? '可比较' : '不可比较' }}
+        {{ comparison.status === 'comparable' ? t('evalCompare.comparable') : t('evalCompare.notComparable') }}
       </span>
     </div>
 
     <template v-if="comparison.status === 'not_comparable'">
       <div v-if="currentGeneration || comparisonGeneration" class="compare-context">
         <span v-if="currentGeneration" class="compare-chip">
-          当前评估：<code class="mono">{{ currentGeneration.generation }}</code>（{{ currentGeneration.status }}）
+          {{ t('evalCompare.currentLabel') }}<code class="mono">{{ currentGeneration.generation }}</code>（{{ currentGeneration.status }}）
         </span>
         <span class="compare-chip">
-          对比版本：<template v-if="comparisonGeneration"><code class="mono">{{ comparisonGeneration.generation }}</code>（{{ comparisonGeneration.status }}）</template><template v-else>暂无可对比历史版本</template>
+          {{ t('evalCompare.compareLabel') }}<template v-if="comparisonGeneration"><code class="mono">{{ comparisonGeneration.generation }}</code>（{{ comparisonGeneration.status }}）</template><template v-else>{{ t('evalCompare.noCompareGen') }}</template>
         </span>
       </div>
       <p class="notice">{{ comparison.reason }}</p>
     </template>
     <div v-else class="compare-grid">
       <div class="generation-box">
-        <span>当前 Active</span>
+        <span>{{ t('evalCompare.activeBox') }}</span>
         <strong class="mono">{{ currentGeneration?.generation }}</strong>
         <small>{{ current?.passed ? 'PASS' : current?.status }}</small>
       </div>
       <div class="delta-box">
-        <span>指标变化</span>
-        <strong class="mono">{{ Object.keys(comparison.metrics).length }} 项</strong>
-        <small>正值代表当前结果增加</small>
+        <span>{{ t('evalCompare.deltaBox') }}</span>
+        <strong class="mono">{{ t('evalCompare.deltaCount', { count: Object.keys(comparison.metrics).length }) }}</strong>
+        <small>{{ t('evalCompare.deltaHint') }}</small>
       </div>
       <div class="generation-box">
-        <span>对比 Generation</span>
+        <span>{{ t('evalCompare.compareBox') }}</span>
         <strong class="mono">{{ comparisonGeneration?.generation }}</strong>
         <small>{{ comparisonGeneration?.status }}</small>
       </div>

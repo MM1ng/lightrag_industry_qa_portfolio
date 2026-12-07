@@ -1,7 +1,9 @@
+import { t } from '../i18n'
 import type {
   ApiErrorShape,
   ChatHistoryItem,
   FeedbackInput,
+  GraphExplorePayload,
   GraphPayload,
   DocumentSource,
   DocumentSummary,
@@ -127,7 +129,7 @@ export class ApiClient {
       })
     } catch (error) {
       if (handlers.signal?.aborted) throw error
-      throw new ApiClientError({ code: 'network_error', message: '服务暂时不可达，请检查服务状态后重试。', retryable: true }, 0)
+      throw new ApiClientError({ code: 'network_error', message: t('error.network'), retryable: true }, 0)
     }
 
     if (!response.ok || !response.body) {
@@ -170,7 +172,7 @@ export class ApiClient {
     }
 
     if (finalPayload === undefined) {
-      throw new ApiClientError({ code: 'stream_incomplete', message: '回答没有完成，请重试。', retryable: true }, 0)
+      throw new ApiClientError({ code: 'stream_incomplete', message: t('error.streamIncomplete'), retryable: true }, 0)
     }
     const failure = (finalPayload as { error?: ApiErrorShape }).error
     if (failure) throw new ApiClientError(failure, 200)
@@ -187,7 +189,7 @@ export class ApiClient {
     }
     return new ApiClientError({
       code: error.code || `http_${response.status}`,
-      message: error.message || (response.status >= 500 ? '服务暂时不可用，请稍后重试。' : '请求未获授权或无法完成。'),
+      message: error.message || (response.status >= 500 ? t('error.httpServer') : t('error.httpClient')),
       retryable: response.status === 408 || response.status === 429 || response.status >= 500,
     }, response.status)
   }
@@ -222,7 +224,7 @@ export class ApiClient {
       throw new ApiClientError(
         {
           code: body.code ?? 'voice_failed',
-          message: body.message ?? '语音识别失败，请重试。',
+          message: body.message ?? t('error.voiceTranscribe'),
           retryable: response.status >= 500 || response.status === 429,
         },
         response.status,
@@ -247,7 +249,7 @@ export class ApiClient {
       throw new ApiClientError(
         {
           code: body.code ?? 'speech_failed',
-          message: body.message ?? '语音合成失败，请稍后重试。',
+          message: body.message ?? t('error.voiceSpeak'),
           retryable: response.status >= 500 || response.status === 429,
         },
         response.status,
@@ -415,6 +417,24 @@ export class ApiClient {
     return this.request<GraphPayload>(`/v1/knowledge-bases/${encodeURIComponent(kbId)}/graph/neighborhood?query=${encodeURIComponent(query)}&hops=${hops}`)
   }
 
+  async exploreGraph(
+    kbId: string,
+    options: { query?: string; hops?: 1 | 2; limit?: number; signal?: AbortSignal } = {},
+  ): Promise<GraphExplorePayload> {
+    const params = new URLSearchParams()
+    if (options.query) {
+      params.set('query', options.query)
+      params.set('hops', String(options.hops ?? 1))
+    } else if (options.limit !== undefined) {
+      params.set('limit', String(options.limit))
+    }
+    const suffix = params.toString() ? `?${params.toString()}` : ''
+    return this.request<GraphExplorePayload>(
+      `/v1/knowledge-bases/${encodeURIComponent(kbId)}/graph/explore${suffix}`,
+      { signal: options.signal },
+    )
+  }
+
   async request<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
     const headers = new Headers(init.headers)
     headers.set('Accept', 'application/json')
@@ -426,7 +446,7 @@ export class ApiClient {
     try {
       response = await fetch(`${this.baseUrl}${path}`, { ...init, headers })
     } catch {
-      throw new ApiClientError({ code: 'network_error', message: '服务暂时不可达，请检查服务状态后重试。', retryable: true }, 0)
+      throw new ApiClientError({ code: 'network_error', message: t('error.network'), retryable: true }, 0)
     }
 
     if (!response.ok) {
@@ -439,7 +459,7 @@ export class ApiClient {
       }
       throw new ApiClientError({
         code: error.code || `http_${response.status}`,
-        message: error.message || (response.status >= 500 ? '服务暂时不可用，请稍后重试。' : '请求未获授权或无法完成。'),
+        message: error.message || (response.status >= 500 ? t('error.httpServer') : t('error.httpClient')),
         retryable: response.status === 408 || response.status === 429 || response.status >= 500,
       }, response.status)
     }

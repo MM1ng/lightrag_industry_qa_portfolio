@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { t } from '../i18n'
 
 export type RecorderState =
   | 'idle'
@@ -56,8 +57,8 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}) {
       state.value = 'denied'
       errorMessage.value =
         name === 'NotAllowedError'
-          ? '请允许麦克风权限后再试。'
-          : '无法访问麦克风，请检查设备。'
+          ? t('chat.voiceMicDenied')
+          : t('chat.voiceMicUnavailable')
       return
     }
 
@@ -95,7 +96,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}) {
 
     if (durationMs < minDurationMs || blob.size === 0) {
       state.value = 'too-short'
-      errorMessage.value = '说话时间太短，请重试。'
+      errorMessage.value = t('chat.voiceTooShort')
       return null
     }
 

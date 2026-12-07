@@ -195,6 +195,42 @@ export interface GraphPayload {
   stats: { node_count: number; edge_count: number; mode?: string; query?: string | null }
 }
 
+export interface GraphExploreNode {
+  id: string
+  label: string
+  type: string
+  x: number
+  y: number
+  degree: number
+  description: string
+  color: string
+}
+
+export interface GraphExploreEdge {
+  id: string
+  source: string
+  target: string
+  label: string
+  description: string
+  weight: number
+}
+
+export interface GraphExploreStats {
+  node_count: number
+  edge_count: number
+  total_node_count: number
+  total_edge_count: number
+  mode: string
+  query?: string | null
+  center_node_id?: string | null
+}
+
+export interface GraphExplorePayload {
+  nodes: GraphExploreNode[]
+  edges: GraphExploreEdge[]
+  stats: GraphExploreStats
+}
+
 export interface ApiErrorShape {
   code: string
   message: string

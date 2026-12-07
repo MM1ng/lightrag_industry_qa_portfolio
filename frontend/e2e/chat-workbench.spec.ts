@@ -18,6 +18,15 @@ test.beforeEach(async ({ page }) => {
   await page.route('**/v1/knowledge-bases/kb-1/query', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(queryPayload) }))
   await page.route('**/v1/knowledge-bases/kb-1/documents/doc-1/source**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ document_id: 'doc-1', document_name: '离心泵运行手册.pdf', knowledge_base_id: 'kb-1', generation_id: 'gen-1', document_version: 2, page: 12, page_context: '启动前确认入口阀门已打开。随后观察压力表。', excerpt: '确认入口阀门已打开。', source_available: true, source_url: '/v1/knowledge-bases/kb-1/documents/doc-1/source-file?page=12' }) }))
   await page.route('**/graph/native**', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<html><body>native graph</body></html>' }))
+  await page.route('**/graph/explore**', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      nodes: [{ id: 'n1', label: '离心泵', type: '设备(推断)', x: 0, y: 0, degree: 1, description: '主要旋转流体输送设备', color: '#1F77B4' }],
+      edges: [],
+      stats: { node_count: 1, edge_count: 0, total_node_count: 1, total_edge_count: 0, mode: 'overview', query: null, center_node_id: null },
+    }),
+  }))
   await page.route('**/graph/overview**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ nodes: [], edges: [], stats: { node_count: 0, edge_count: 0, mode: 'overview', query: null } }) }))
 })
 
@@ -62,6 +71,7 @@ test('ordinary operator gets a clear empty-manual state when no knowledge base i
 })
 
 test('graph service failure renders retry state instead of a blank iframe', async ({ page }) => {
+  await page.route('**/graph/explore**', (route) => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ code: 'GRAPH_UNAVAILABLE', message: '图谱服务暂不可用。' }) }))
   await page.route('**/graph/native**', (route) => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ code: 'GRAPH_UNAVAILABLE', message: '图谱服务暂不可用。' }) }))
 
   await page.goto('/graph')

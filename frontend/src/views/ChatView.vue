@@ -10,6 +10,9 @@ import EvidenceDrawer from '../components/chat/EvidenceDrawer.vue'
 import { useChatAnswerStream } from '../composables/useChatAnswerStream'
 import { useSpeech } from '../composables/useSpeech'
 import { useVoiceRecorder, type RecordingResult } from '../composables/useVoiceRecorder'
+import { useI18n } from '../i18n'
+
+const { t } = useI18n()
 
 const session = useSessionStore()
 const error = ref('')
@@ -51,15 +54,15 @@ watch([pending, () => session.messages.length], () => {
 }, { flush: 'post' })
 
 const isEmpty = computed(() => session.messages.length === 0)
-const activeManual = computed(() => session.knowledgeBases.find((kb) => kb.id === session.activeKnowledgeBaseId)?.name || '尚未选择知识库')
+const activeManual = computed(() => session.knowledgeBases.find((kb) => kb.id === session.activeKnowledgeBaseId)?.name || t('chat.activeManualFallback'))
 const selectedEvidence = computed(() => session.messages.find((message): message is AssistantMessage => message.role === 'assistant' && message.id === selectedAssistantId.value)?.result.evidence ?? [])
 const readinessMessage = computed(() => {
-  if (session.apiReachability === 'unavailable') return 'FastAPI 服务暂不可用。请确认服务已启动，然后重试。'
-  if (session.knowledgeBaseListState === 'loading') return '正在读取知识库列表。'
-  if (session.knowledgeBaseListState === 'error') return session.knowledgeBaseError || '知识库列表暂不可用。'
-  if (session.knowledgeBaseListState === 'empty') return session.hasAdminAccess ? '当前没有可用知识库。请进入知识库管理上传文档。' : '当前没有可用知识库，请联系管理员上传技术文档。'
-  if (session.activeKnowledgeBaseState === 'not_ready') return '当前知识库尚未完成索引，暂时不能提问。'
-  if (!session.activeKnowledgeBaseId) return '请先选择一个可用知识库。'
+  if (session.apiReachability === 'unavailable') return t('chat.readinessUnavailable')
+  if (session.knowledgeBaseListState === 'loading') return t('chat.readinessLoading')
+  if (session.knowledgeBaseListState === 'error') return session.knowledgeBaseError || t('chat.readinessErrorFallback')
+  if (session.knowledgeBaseListState === 'empty') return session.hasAdminAccess ? t('chat.readinessEmptyAdmin') : t('chat.readinessEmptyUser')
+  if (session.activeKnowledgeBaseState === 'not_ready') return t('chat.readinessNotReady')
+  if (!session.activeKnowledgeBaseId) return t('chat.readinessSelectKb')
   return ''
 })
 
@@ -67,7 +70,7 @@ function submitQuestion(question: string) {
   if (pending.value) return
   const kbId = session.activeKnowledgeBaseId
   if (!session.canQueryActiveKnowledgeBase || !kbId) {
-    error.value = readinessMessage.value || '当前知识库尚未就绪。'
+    error.value = readinessMessage.value || t('status.kbNotReady')
     return
   }
   error.value = ''
@@ -95,17 +98,17 @@ async function toggleRecording() {
 
 async function transcribeRecording(recorded: RecordingResult | null) {
   if (!recorded) { voiceNotice.value = recorder.errorMessage.value; return }
-  voiceNotice.value = '正在识别…'
+  voiceNotice.value = t('chat.voiceRecognizing')
   try {
     const result = await apiClient.transcribeAudio(recorded.blob, recorded.durationMs)
     if (result.low_confidence || !result.text.trim()) {
-      voiceNotice.value = '未识别清楚，请重新录音。'
+      voiceNotice.value = t('chat.voiceLowConfidence')
       return
     }
     voicePrefill.value = result.text
     voiceNotice.value = ''
   } catch (cause) {
-    voiceNotice.value = cause instanceof ApiClientError ? cause.message : '语音识别失败，请重试。'
+    voiceNotice.value = cause instanceof ApiClientError ? cause.message : t('error.voiceTranscribe')
   }
 }
 
@@ -135,7 +138,7 @@ function handleFeedback(messageId: string, payload: { type: 'helpful' | 'unhelpf
   if (!message || !message.result.request_id || message.feedbackSubmitted) return
   apiClient.submitFeedback({ request_id: message.result.request_id, feedback_type: payload.type, feedback_reason: payload.reason, feedback_comment: payload.comment })
     .then(() => session.markFeedbackSubmitted(messageId))
-    .catch(() => { error.value = '反馈未提交，请稍后重试。' })
+    .catch(() => { error.value = t('chat.feedbackError') })
 }
 </script>
 
@@ -146,11 +149,11 @@ function handleFeedback(messageId: string, payload: { type: 'helpful' | 'unhelpf
       <header v-if="isEmpty" class="hero-intro">
         <div class="hero-pill">
           <span class="hero-dot" aria-hidden="true" />
-          <span>当前知识库</span>
+          <span>{{ t('chat.heroKbPrefix') }}</span>
           <strong>{{ activeManual }}</strong>
         </div>
-        <h1>让技术文档<span class="hero-gradient">直接回答产品与方案问题</span></h1>
-        <p>每条核心结论绑定原文档页码与段落核验，无可靠依据时主动拒答。</p>
+        <h1>{{ t('chat.heroTitleLead') }}<span class="hero-gradient">{{ t('chat.heroTitleHighlight') }}</span></h1>
+        <p>{{ t('chat.heroSubtitle') }}</p>
       </header>
 
       <!-- 就绪度告警条 -->
@@ -159,10 +162,10 @@ function handleFeedback(messageId: string, payload: { type: 'helpful' | 'unhelpf
         class="readiness-panel"
         :class="{ danger: session.apiReachability === 'unavailable' || session.knowledgeBaseListState === 'error' }"
       >
-        <strong>{{ session.canQueryActiveKnowledgeBase ? '当前知识库可查询' : '当前知识库不可查询' }}</strong>
+        <strong>{{ session.canQueryActiveKnowledgeBase ? t('chat.readinessOk') : t('chat.readinessBlocked') }}</strong>
         <p>{{ readinessMessage }}</p>
         <RouterLink v-if="session.hasAdminAccess && session.knowledgeBaseListState === 'empty'" to="/admin/knowledge-bases">
-          进入知识库管理
+          {{ t('chat.manageKbLink') }}
         </RouterLink>
       </div>
 
@@ -183,21 +186,21 @@ function handleFeedback(messageId: string, payload: { type: 'helpful' | 'unhelpf
           type="button"
           class="speak"
           :disabled="speech.state.value === 'synthesizing'"
-          :aria-label="speech.state.value === 'playing' ? '停止朗读' : '朗读回答'"
+          :aria-label="speech.state.value === 'playing' ? t('chat.speakStop') : t('chat.speakStart')"
           @click="toggleSpeech"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
             <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
             <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
           </svg>
-          <span>{{ speech.state.value === 'playing' ? '停止朗读' : speech.state.value === 'synthesizing' ? '正在合成…' : '朗读回答' }}</span>
+          <span>{{ speech.state.value === 'playing' ? t('chat.speakStop') : speech.state.value === 'synthesizing' ? t('chat.speakSynthesizing') : t('chat.speakStart') }}</span>
         </button>
-        <span v-if="speech.state.value === 'playing'" class="speak-hint">正在朗读最新回答</span>
+        <span v-if="speech.state.value === 'playing'" class="speak-hint">{{ t('chat.speakHint') }}</span>
       </div>
 
       <!-- Keep the live region mounted. Announce transitions instead of replaying every streamed fragment. -->
       <div class="chat-announcement" role="status">
-        {{ pending?.stage === 'retrieving' ? '正在检索文档' : pending ? '正在生成回答' : isEmpty ? '' : '本轮生成已结束' }}
+        {{ pending?.stage === 'retrieving' ? t('chat.announceRetrieving') : pending ? t('chat.announceGenerating') : isEmpty ? '' : t('chat.announceDone') }}
       </div>
     </div>
 
@@ -205,7 +208,7 @@ function handleFeedback(messageId: string, payload: { type: 'helpful' | 'unhelpf
     <div class="composer-shell" :class="{ 'composer-shell--docked': !isEmpty }">
       <div class="composer-inner">
         <button v-if="pending && !following" type="button" class="jump-to-latest" @click="followLatest">
-          <span aria-hidden="true">↓</span> 回到最新进度
+          <span aria-hidden="true">↓</span> {{ t('chat.jumpLatest') }}
         </button>
 
         <ChatComposer
@@ -224,15 +227,15 @@ function handleFeedback(messageId: string, payload: { type: 'helpful' | 'unhelpf
           @update:retrieval-mode="session.retrievalMode = $event"
         />
 
-        <aside v-if="isEmpty" class="empty-prompts" aria-label="常见问题">
+        <aside v-if="isEmpty" class="empty-prompts" :aria-label="t('chat.promptsAria')">
           <div class="prompts-head">
-            <span class="prompts-kicker mono">QUICK START</span>
-            <h2>高频技术问题</h2>
+            <span class="prompts-kicker mono">{{ t('chat.promptsKicker') }}</span>
+            <h2>{{ t('chat.promptsHeading') }}</h2>
           </div>
           <HighFrequencyPrompts @submit="handlePrompt" />
         </aside>
 
-        <p class="scope-note">当前范围：产品技术文档问答 · 只读图谱 · 管理功能需要单独验证</p>
+        <p class="scope-note">{{ t('chat.scopeNote') }}</p>
       </div>
     </div>
 

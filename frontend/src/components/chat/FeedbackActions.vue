@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { useI18n } from '../../i18n'
+
+const { t } = useI18n()
 
 const props = defineProps<{ submitted?: boolean }>()
 const emit = defineEmits<{ submit: [payload: { type: 'helpful' | 'unhelpful'; reason?: string; comment?: string }] }>()
@@ -20,30 +23,30 @@ function submitNegative() {
 
 <template>
   <div v-if="!props.submitted" class="feedback">
-    <span>这条回答有帮助吗？</span>
-    <button type="button" @click="send('helpful')">有帮助</button>
-    <button type="button" @click="send('unhelpful')">没帮助</button>
+    <span>{{ t('feedback.prompt') }}</span>
+    <button type="button" @click="send('helpful')">{{ t('feedback.helpful') }}</button>
+    <button type="button" @click="send('unhelpful')">{{ t('feedback.unhelpful') }}</button>
 
     <div v-if="expanded" class="feedback-form">
       <label>
-        主要问题
+        {{ t('feedback.reasonLabel') }}
         <select v-model="reason">
-          <option value="answer_incorrect">回答不正确</option>
-          <option value="citation_unsupported">引用无法支持</option>
-          <option value="answer_incomplete">回答不完整</option>
-          <option value="answer_not_found">没有找到答案</option>
-          <option value="unsafe_or_unnecessary_answer">安全或必要性问题</option>
-          <option value="other">其他</option>
+          <option value="answer_incorrect">{{ t('feedback.reasonIncorrect') }}</option>
+          <option value="citation_unsupported">{{ t('feedback.reasonUnsupported') }}</option>
+          <option value="answer_incomplete">{{ t('feedback.reasonIncomplete') }}</option>
+          <option value="answer_not_found">{{ t('feedback.reasonNotFound') }}</option>
+          <option value="unsafe_or_unnecessary_answer">{{ t('feedback.reasonUnsafe') }}</option>
+          <option value="other">{{ t('feedback.reasonOther') }}</option>
         </select>
       </label>
       <label>
-        补充说明（可选）
-        <textarea v-model="comment" rows="2" placeholder="说明缺失的章节或参数…" />
+        {{ t('feedback.commentLabel') }}
+        <textarea v-model="comment" rows="2" :placeholder="t('feedback.commentPlaceholder')" />
       </label>
-      <button type="button" class="feedback-submit" @click="submitNegative">提交反馈</button>
+      <button type="button" class="feedback-submit" @click="submitNegative">{{ t('feedback.submit') }}</button>
     </div>
   </div>
-  <span v-else class="feedback-done">✓ 已记录反馈，谢谢。</span>
+  <span v-else class="feedback-done">{{ t('feedback.done') }}</span>
 </template>
 
 <style scoped>

@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { t } from '../i18n'
 import type { SpeechClip } from '../types/api'
 
 export type SpeechState = 'idle' | 'synthesizing' | 'playing' | 'error'
@@ -53,12 +54,12 @@ export function useSpeech(synthesize: Synthesize) {
     } catch {
       if (current !== generation) return
       state.value = 'error'
-      errorMessage.value = '语音合成失败，请稍后重试。'
+      errorMessage.value = t('error.voiceSpeak')
       return
     }
     if (current !== generation) return
     notice.value = clip.truncated
-      ? `回答较长，本次朗读分 ${clip.segments} 段合成，未朗读完整内容。`
+      ? t('chat.voiceTruncated', { segments: clip.segments })
       : ''
 
     objectUrl = URL.createObjectURL(clip.blob)
@@ -70,7 +71,7 @@ export function useSpeech(synthesize: Synthesize) {
     audio.onerror = () => {
       cleanup()
       state.value = 'error'
-      errorMessage.value = '音频播放失败。'
+      errorMessage.value = t('chat.voiceAudioError')
     }
 
     try {
@@ -81,7 +82,7 @@ export function useSpeech(synthesize: Synthesize) {
       if (current !== generation) return
       cleanup()
       state.value = 'error'
-      errorMessage.value = '浏览器阻止了音频播放。'
+      errorMessage.value = t('chat.voiceAutoplayBlocked')
     }
   }
 

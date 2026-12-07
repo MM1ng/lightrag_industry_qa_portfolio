@@ -2,6 +2,7 @@ import { onScopeDispose, shallowRef, watch } from 'vue'
 import { ApiClientError, apiClient } from '../api/client'
 import { extractAnswerPreview } from '../api/streamPreview'
 import { useSessionStore } from '../app/stores/session'
+import { t } from '../i18n'
 import type { QueryResult } from '../types/api'
 
 export interface PendingAnswer {
@@ -101,7 +102,7 @@ export function useChatAnswerStream() {
       if (controller === request) session.addAssistantMessage(question, answer, { id })
     } catch (cause) {
       if (controller !== request) return
-      const message = cause instanceof ApiClientError ? cause.message : '查询没有完成，请检查服务状态后重试。'
+      const message = cause instanceof ApiClientError ? cause.message : t('chat.streamErrorFallback')
       session.addAssistantMessage(question, incomplete(message), { id })
     } finally {
       if (controller === request) finish()

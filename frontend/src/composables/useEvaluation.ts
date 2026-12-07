@@ -1,6 +1,7 @@
 import { computed, shallowRef, watch } from 'vue'
 import { ApiClient, ApiClientError } from '../api/client'
 import { useSessionStore } from '../app/stores/session'
+import { t } from '../i18n'
 import type { EvaluationDashboard } from '../types/api'
 
 export function useEvaluation() {
@@ -18,7 +19,7 @@ export function useEvaluation() {
     try {
       dashboard.value = await client.getEvaluationDashboard(kbId.value, generationId, compareGenerationId)
     } catch (cause) {
-      error.value = cause instanceof ApiClientError ? cause.message : '评估结果暂时无法读取。'
+      error.value = cause instanceof ApiClientError ? cause.message : t('adminEval.errLoad')
     } finally {
       loading.value = false
     }

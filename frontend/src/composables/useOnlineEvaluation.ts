@@ -1,6 +1,7 @@
 import { computed, shallowRef } from 'vue'
 import { ApiClient, ApiClientError } from '../api/client'
 import { useSessionStore } from '../app/stores/session'
+import { t } from '../i18n'
 import type {
   FeedbackReviewInput,
   OnlineEvaluationRecord,
@@ -68,7 +69,7 @@ export function useOnlineEvaluation() {
       total.value = listRes.total
       hasLoadedOnce.value = true
     } catch (cause) {
-      error.value = cause instanceof ApiClientError ? cause.message : '在线评测数据暂时无法读取。'
+      error.value = cause instanceof ApiClientError ? cause.message : t('adminEval.onlineErrLoad')
     } finally {
       loading.value = false
     }
@@ -95,10 +96,10 @@ export function useOnlineEvaluation() {
         summary.value = await client.getOnlineEvaluationSummary(kbId.value, undefined, filters.value.days)
       }
       actionNotice.value = updated.online_evaluation?.status === 'completed'
-        ? `已完成单条 AI 评测（综合分 ${(updated.online_evaluation.overall_score ?? 0).toFixed(2)}）。`
-        : `单条 AI 评测执行失败：${updated.online_evaluation?.error_message || '请稍后重试。'}`
+        ? t('adminEval.singlePass', { score: (updated.online_evaluation.overall_score ?? 0).toFixed(2) })
+        : t('adminEval.singleFail', { msg: updated.online_evaluation?.error_message || t('adminEval.singleFailFallback') })
     } catch (cause) {
-      actionError.value = cause instanceof ApiClientError ? cause.message : '触发单条 AI 评测失败。'
+      actionError.value = cause instanceof ApiClientError ? cause.message : t('adminEval.singleTriggerFail')
     } finally {
       const next = { ...evaluatingIds.value }
       delete next[recordId]
@@ -119,11 +120,11 @@ export function useOnlineEvaluation() {
         only_unscored: true,
       })
       actionNotice.value = res.requested === 0
-        ? '当前筛选范围内暂无待评测的新对话样本。'
-        : `批量评测已处理 ${res.requested} 条样本：成功 ${res.evaluated} 条，失败 ${res.failed} 条。`
+        ? t('adminEval.batchEmpty')
+        : t('adminEval.batchDone', { requested: res.requested, evaluated: res.evaluated, failed: res.failed })
       await load(false)
     } catch (cause) {
-      actionError.value = cause instanceof ApiClientError ? cause.message : '批量 AI 评测执行失败。'
+      actionError.value = cause instanceof ApiClientError ? cause.message : t('adminEval.batchFail')
     } finally {
       batchEvaluating.value = false
     }
@@ -138,9 +139,9 @@ export function useOnlineEvaluation() {
       records.value = records.value.map((row) =>
         row.id === recordId ? { ...row, review_result: updated.review_result } : row,
       )
-      actionNotice.value = '人工复核标注已保存。'
+      actionNotice.value = t('adminEval.reviewSaved')
     } catch (cause) {
-      actionError.value = cause instanceof ApiClientError ? cause.message : '保存人工复核失败。'
+      actionError.value = cause instanceof ApiClientError ? cause.message : t('adminEval.reviewFail')
     } finally {
       const next = { ...reviewSavingIds.value }
       delete next[recordId]
