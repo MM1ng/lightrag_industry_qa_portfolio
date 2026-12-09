@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -24,8 +25,10 @@ from starlette.responses import Response
 from industrial_rag.auth import (
     AuthenticatedActor,
     authenticate_bearer,
+    derive_admin_session_secret,
     local_development_actor,
     require_admin_actor,
+    verify_admin_session_token,
 )
 from industrial_rag.citation_formatter import (
     Citation,
@@ -52,6 +55,7 @@ from industrial_rag.rate_limit import (
     AnonymousRateLimiter,
 )
 from industrial_rag.routers import (
+    admin_auth,
     admin_diagnostics,
     documents,
     evaluation,
@@ -218,6 +222,10 @@ _ERRORS: dict[str, tuple[int, str, bool]] = {
     "QUERY_REWRITE_FAILED": (422, "当前问题依赖会话上下文，但无法安全改写，请补充明确的设备或对象。", False),
     "CITATION_AUDIT_WARNING": (200, "引用审计发现警告，请人工复核。", False),
     "RATE_LIMITED": (429, "请求过于频繁，请稍后重试。", True),
+    "ADMIN_PASSWORD_ALREADY_SET": (409, "管理员密码已设置，请直接登录。", False),
+    "ADMIN_PASSWORD_NOT_CONFIGURED": (409, "尚未设置管理员密码，请先完成首次密码设置。", False),
+    "ADMIN_PASSWORD_INVALID": (401, "管理员密码错误，请重新输入。", False),
+    "ADMIN_PASSWORD_POLICY": (422, "密码长度需为 6～128 位非空字符，且两次输入必须一致。", False),
     "INTERNAL_ERROR": (500, "系统内部错误，请稍后重试。", False),
 }
 
@@ -667,6 +675,9 @@ _PUBLIC_EXACT_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         ("GET", "/v1/knowledge-bases"),
         ("POST", "/v1/feedback"),
+        ("GET", "/v1/admin/auth/status"),
+        ("POST", "/v1/admin/auth/setup"),
+        ("POST", "/v1/admin/auth/login"),
         # Speech endpoints are reachable anonymously like POST /query: the
         # workbench carries no browser token. Abuse is bounded by BUCKET_VOICE
         # rather than by credentials.
@@ -826,7 +837,11 @@ def _anonymous_rate_limit_bucket(request: Request) -> str:
     """Return the bucket an anonymous request draws from."""
     if request.method == "POST" and request.url.path in {"/v1/voice/transcribe", "/v1/voice/speak"}:
         return BUCKET_VOICE
-    if request.method == "POST" and request.url.path == _FEEDBACK_PATH:
+    if request.method == "POST" and request.url.path in {
+        _FEEDBACK_PATH,
+        "/v1/admin/auth/login",
+        "/v1/admin/auth/setup",
+    }:
         return BUCKET_FEEDBACK
     return BUCKET_DEFAULT
 
@@ -1111,6 +1126,23 @@ def create_app(
             application.state.resolved_settings = resolved_settings
             application.state.service_api_key = resolved_settings.service_api_key
             application.state.admin_api_key = resolved_settings.admin_api_key
+            application.state.admin_session_secret = derive_admin_session_secret(
+                resolved_settings.admin_api_key,
+                secrets.token_bytes(32),
+            )
+            application.state.revoked_admin_jtis = set()
+            application.state.admin_password_token_version = 1
+            try:
+                from industrial_rag.db.models import AdminCredential
+                from industrial_rag.db.session import get_session_factory
+
+                auth_factory = get_session_factory()
+                async with auth_factory() as auth_session:
+                    cred = await auth_session.get(AdminCredential, "default")
+                    if cred is not None:
+                        application.state.admin_password_token_version = cred.token_version
+            except Exception:
+                logger.warning("Failed to preload admin credential token version", exc_info=True)
             application.state.allow_insecure_local_dev = _insecure_local_dev_enabled(
                 resolved_settings
             )
@@ -1345,10 +1377,31 @@ def create_app(
                         trace_id=trace_id,
                     )
             return await call_next(request)
+        def _verify_admin_session(token: str) -> AuthenticatedActor | None:
+            secret: bytes | None = getattr(
+                request.app.state, "admin_session_secret", None
+            )
+            if not secret:
+                return None
+            expected_version = int(
+                getattr(request.app.state, "admin_password_token_version", 1)
+            )
+            revoked_jtis: set[str] | None = getattr(
+                request.app.state, "revoked_admin_jtis", None
+            )
+            verified = verify_admin_session_token(
+                token,
+                secret=secret,
+                expected_token_version=expected_version,
+                revoked_jtis=revoked_jtis,
+            )
+            return None if verified is None else verified[0]
+
         actor = authenticate_bearer(
             request.headers.get("Authorization"),
             service_api_key=service_api_key,
             admin_api_key=admin_api_key,
+            session_verifier=_verify_admin_session,
         )
         if actor is not None:
             request.state.authenticated_actor = actor
@@ -1875,6 +1928,7 @@ def create_app(
     # Register new phase-2 routers
     # ------------------------------------------------------------------
 
+    application.include_router(admin_auth.router)
     application.include_router(admin_diagnostics.router)
     application.include_router(feedback.router)
     application.include_router(evaluation.router)

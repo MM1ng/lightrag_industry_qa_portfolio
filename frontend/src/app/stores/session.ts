@@ -21,14 +21,26 @@ export interface AssistantMessage {
 
 export type ChatMessage = UserMessage | AssistantMessage
 
+const ADMIN_SESSION_STORAGE_KEY = 'ira-admin-session'
+
+function readPersistedAdminToken(): string | null {
+  try {
+    const raw = globalThis.sessionStorage?.getItem(ADMIN_SESSION_STORAGE_KEY)
+    return raw && raw.trim() ? raw : null
+  } catch {
+    return null
+  }
+}
+
 export const useSessionStore = defineStore('session', () => {
+  const initialAdminToken = readPersistedAdminToken()
   const activeKnowledgeBaseId = ref<string | null>(null)
   const knowledgeBases = ref<KnowledgeBase[]>([])
   const apiReachability = ref<'unknown' | 'loading' | 'available' | 'unavailable'>('unknown')
   const knowledgeBaseListState = ref<'loading' | 'success' | 'empty' | 'error'>('loading')
   const knowledgeBaseError = ref('')
-  const role = ref<'user' | 'admin'>('user')
-  const adminToken = ref<string | null>(null)
+  const role = ref<'user' | 'admin'>(initialAdminToken ? 'admin' : 'user')
+  const adminToken = ref<string | null>(initialAdminToken)
   const messages = ref<ChatMessage[]>([])
   const chatStatus = ref<'idle' | 'loading' | 'error'>('idle')
   const enableThinking = ref(false)
@@ -58,14 +70,26 @@ export const useSessionStore = defineStore('session', () => {
     if (input.knowledgeBases) knowledgeBases.value = input.knowledgeBases
   }
 
-  function enterAdminMode(token: string) {
+  function enterAdminMode(token: string, options?: { persist?: boolean }) {
     adminToken.value = token
     role.value = 'admin'
+    if (options?.persist) {
+      try {
+        globalThis.sessionStorage?.setItem(ADMIN_SESSION_STORAGE_KEY, token)
+      } catch {
+        // 隐私模式或禁用存储时降级为仅内存保留
+      }
+    }
   }
 
   function leaveAdminMode() {
     adminToken.value = null
     role.value = 'user'
+    try {
+      globalThis.sessionStorage?.removeItem(ADMIN_SESSION_STORAGE_KEY)
+    } catch {
+      // 忽略存储清理异常
+    }
   }
 
   function selectKnowledgeBase(id: string) {

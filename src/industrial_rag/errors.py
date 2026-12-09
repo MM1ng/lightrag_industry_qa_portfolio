@@ -38,6 +38,10 @@ class AppErrorCode:
     query_rewrite_failed = "QUERY_REWRITE_FAILED"
     qa_timeout = "QA_TIMEOUT"
     rate_limited = "RATE_LIMITED"
+    admin_password_already_set = "ADMIN_PASSWORD_ALREADY_SET"
+    admin_password_not_configured = "ADMIN_PASSWORD_NOT_CONFIGURED"
+    admin_password_invalid = "ADMIN_PASSWORD_INVALID"
+    admin_password_policy = "ADMIN_PASSWORD_POLICY"
 
 
 HTTP_STATUS_MAP: dict[str, int] = {
@@ -72,6 +76,10 @@ HTTP_STATUS_MAP: dict[str, int] = {
     AppErrorCode.query_rewrite_failed: 422,
     AppErrorCode.qa_timeout: 504,
     AppErrorCode.rate_limited: 429,
+    AppErrorCode.admin_password_already_set: 409,
+    AppErrorCode.admin_password_not_configured: 409,
+    AppErrorCode.admin_password_invalid: 401,
+    AppErrorCode.admin_password_policy: 422,
 }
 
 

@@ -915,3 +915,19 @@ class OnlineEvaluationRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
     )
+
+
+class AdminCredential(Base):
+    """管理员登录密码哈希凭据（单例配置）。"""
+
+    __tablename__ = "admin_credentials"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default="default")
+    password_hash: Mapped[str] = mapped_column(String(256), nullable=False)
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )

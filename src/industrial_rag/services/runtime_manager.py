@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -51,6 +51,8 @@ class AsyncLightRAGService:
         chunk_top_k: int = 20,
         enable_thinking: bool | None = None,
         on_delta: Callable[[str], None] | None = None,
+        query_intent: str | None = None,
+        rewrite_target_products: Sequence[str] = (),
     ) -> QueryResult:
         if not self._initialized:
             raise RuntimeError("Service not initialized")
@@ -64,6 +66,10 @@ class AsyncLightRAGService:
             kwargs["retrieval_query"] = retrieval_query
         if enable_thinking is not None:
             kwargs["enable_thinking"] = enable_thinking
+        if query_intent is not None:
+            kwargs["query_intent"] = query_intent
+        if rewrite_target_products:
+            kwargs["rewrite_target_products"] = rewrite_target_products
         return await self._svc.query(question, **kwargs)
 
     async def ingest(self, chunks: Any) -> str:

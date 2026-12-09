@@ -307,3 +307,34 @@ def test_rejected_scoped_temperature_guess_falls_back_to_the_selected_verbatim_f
         scoped_question="这本手册中电机报警继电器工作的最大电压和测量位置是什么？",
     )
     assert unrelated.status == "insufficient_evidence"
+
+
+def test_catalog_mode_allows_up_to_four_source_ids_per_point() -> None:
+    import json
+
+    registry = SourceRegistry.from_evidence(
+        (_evidence("c1"), _evidence("c2"), _evidence("c3"), _evidence("c4"))
+    )
+    payload = json.dumps(
+        {
+            "status": "success",
+            "answer_points": [
+                {
+                    "text": "Summary for c1, c2, c3",
+                    "source_ids": ["S1", "S2", "S3"],
+                }
+            ],
+            "unresolved_requirement_ids": [],
+        }
+    )
+
+    default_res = validate_structured_citation_output(payload, registry, _requirements(), "g1")
+    assert default_res.valid is False
+    assert "too_many_source_ids" in default_res.fallback_reason
+
+    catalog_res = validate_structured_citation_output(
+        payload, registry, _requirements(), "g1", max_source_ids_per_point=4
+    )
+    assert catalog_res.valid is True
+    assert catalog_res.status == "success"
+    assert catalog_res.answer_points[0].source_ids == ("S1", "S2", "S3")

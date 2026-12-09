@@ -236,3 +236,70 @@ async def test_self_contained_demonstrative_still_uses_history_when_present() ->
 
     assert result.status in {"rewritten", "unchanged"}
     assert result.standalone_query
+
+
+@pytest.mark.asyncio
+async def test_single_turn_provider_classifies_catalog_intents_and_targets() -> None:
+    async def provider(
+        query: str,
+        history: list[dict[str, str]],
+        *,
+        document_names: tuple[str, ...] = (),
+    ) -> dict[str, object]:
+        assert history == []
+        assert "FusionPoD.pdf" in document_names
+        if "超聚变" in query and "几个产品线" in query:
+            return {
+                "history_dependent": False,
+                "status": "unchanged",
+                "rewrite_reason": "none",
+                "intent": "catalog_overview",
+                "target_products": ["FusionServer 1288H V7.pdf", "FusionPoD.pdf"],
+                "standalone_query": query,
+                "search_query": query,
+            }
+        return {
+            "history_dependent": False,
+            "status": "unchanged",
+            "rewrite_reason": "none",
+            "intent": "other",
+            "target_products": [],
+            "standalone_query": query,
+            "search_query": query,
+        }
+
+    docs = ("FusionServer 1288H V7.pdf", "FusionPoD.pdf")
+    overview = await QueryRewriter(provider=provider).rewrite(
+        "超聚变有几个产品线", [], document_names=docs
+    )
+    assert overview.status == "unchanged"
+    assert overview.history_dependent is False
+    assert overview.standalone_query == "超聚变有几个产品线"
+    assert overview.intent == "catalog_overview"
+    assert overview.target_products == ("FusionServer 1288H V7.pdf", "FusionPoD.pdf")
+
+    oos = await QueryRewriter(provider=provider).rewrite(
+        "特斯拉有哪几个产品线？", None, document_names=docs
+    )
+    assert oos.status == "unchanged"
+    assert oos.intent == "other"
+    assert oos.target_products == ()
+
+
+@pytest.mark.asyncio
+async def test_single_turn_provider_failure_falls_back_cleanly() -> None:
+    async def broken_provider(
+        _query: str,
+        _history: list[dict[str, str]],
+        *,
+        document_names: tuple[str, ...] = (),
+    ) -> object:
+        del document_names
+        raise RuntimeError("boom")
+
+    res = await QueryRewriter(provider=broken_provider).rewrite(
+        "液冷服务器有哪些", None, document_names=("FusionPoD.pdf",)
+    )
+    assert res.status == "unchanged"
+    assert res.standalone_query == "液冷服务器有哪些"
+    assert res.intent is None

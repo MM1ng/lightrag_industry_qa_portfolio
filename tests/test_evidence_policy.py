@@ -2,7 +2,15 @@ from __future__ import annotations
 
 import pytest
 from industrial_rag.citation_formatter import Citation, encode_chunk_header, encode_source_ref
-from industrial_rag.evidence_policy import EvidenceDecision, _tokens, select_evidence
+from industrial_rag.evidence_policy import (
+    EvidenceDecision,
+    _tokens,
+    is_boilerplate_chunk,
+    is_figure_caption_chunk,
+    is_heading_only_chunk,
+    is_toc_chunk,
+    select_evidence,
+)
 
 SUMMIT_MANUAL = "2196-ANSI-Manual-Chinese.pdf"
 DESMI_MANUAL = "t1739cn.pdf"
@@ -574,3 +582,60 @@ def test_model_specification_question_still_refuses_unrelated_chunk() -> None:
     decision = select_evidence("2196 泵有哪些型号规格？", _payload(candidate))
 
     assert decision == EvidenceDecision(False, None, ())
+
+
+def test_boilerplate_and_figure_caption_helpers_and_selection_demotion() -> None:
+    boilerplate = _path_candidate(
+        "FusionServer 1288H V7 机架服务器规格书.pdf",
+        4,
+        "bp-1",
+        "超聚变是超聚变数字技术股份有限公司的商标或者注册商标。版权所有，未经许可不得转载。",
+    )
+    caption = _path_candidate(
+        "中国信通院 算力中心冷板式液冷发展研究报告（2024）.pdf",
+        34,
+        "cap-1",
+        "图 9 液冷服务器部署示意图",
+    )
+    short_label = _path_candidate(
+        "FusionDirector IT 智能运维软件彩页.pdf",
+        2,
+        "lbl-1",
+        "液冷服务器",
+    )
+    body = _path_candidate(
+        "算力基础设施产品手册（含 FusionPoD 与 DH120E V8，英文）.pdf",
+        46,
+        "body-1",
+        "FusionPoD 整机柜液冷服务器采用集中供电、总线盲插和 100% 全液冷设计，支持高密度计算节点。",
+    )
+
+    assert is_boilerplate_chunk(boilerplate["content"]) is True
+    assert is_figure_caption_chunk(caption["content"]) is True
+    assert is_figure_caption_chunk(body["content"]) is False
+
+    for diversify_flag in (False, True):
+        decision = select_evidence(
+            "超聚变液冷服务器有哪些？",
+            _payload(boilerplate, caption, short_label, body),
+            limit=3,
+            diversify=diversify_flag,
+        )
+        assert decision.allowed is True
+        selected_ids = [item.citation.chunk_id for item in decision.selected]
+        assert "bp-1" not in selected_ids
+        assert selected_ids[0] == "body-1"
+
+
+def test_front_matter_english_toc_cover_and_caict_copyright_detected() -> None:
+    assert is_boilerplate_chunk(
+        "本报告版权属于中国信息通信研究院，并受法律保护。转载、摘编或利用其它方式使用本报告文字或者观点的，应注明“来源：中国信息通信研究院”。"
+    ) is True
+    assert is_boilerplate_chunk(
+        "本文中，只是为了描述的简洁和方便理解，用“xFusion”指代“xFusion Digital Technologies Co., Ltd.”。"
+    ) is True
+    assert is_toc_chunk(
+        "About This Document P01 01 Essentials for Advanced Liquid-Cooled Data Centers P02 02 Advantages P05"
+    ) is True
+    assert is_heading_only_chunk("Cold-Plate Liquid-cooled Server Reliability White Paper") is True
+    assert is_heading_only_chunk("This server supports hot-swap drives.") is False

@@ -30,6 +30,7 @@ from industrial_rag.repositories.vector_index_generation_repository import (
 )
 from industrial_rag.safety_policy import evaluate_input
 from industrial_rag.services.generation_artifacts import (
+    DEFAULT_ARTIFACT_RESOLVER,
     GenerationArtifactError,
     GenerationArtifactResolver,
     load_generation_manifest,
@@ -74,6 +75,8 @@ async def _run_query_with_timeout(
     timeout_seconds: float,
     enable_thinking: bool | None = None,
     on_delta: Callable[[str], None] | None = None,
+    query_intent: str | None = None,
+    rewrite_target_products: tuple[str, ...] = (),
 ) -> QueryResult:
     """Execute one runtime query under a hard deadline.
 
@@ -93,6 +96,10 @@ async def _run_query_with_timeout(
     if on_delta is not None:
         # Runtimes that predate streaming keep their original call shape.
         query_kwargs["on_delta"] = on_delta
+    if query_intent is not None:
+        query_kwargs["query_intent"] = query_intent
+    if rewrite_target_products:
+        query_kwargs["rewrite_target_products"] = rewrite_target_products
     sig = inspect.signature(runtime.query)
     accepts_varkw = any(
         param.kind is inspect.Parameter.VAR_KEYWORD
@@ -133,7 +140,7 @@ class QueryApplicationService:
         self._query_rewriter = query_rewriter or QueryRewriter(
             provider=build_openai_query_rewrite_provider(base_settings)
         )
-        self._artifact_resolver = artifact_resolver or GenerationArtifactResolver()
+        self._artifact_resolver = artifact_resolver or DEFAULT_ARTIFACT_RESOLVER
         self._kb_repository = KnowledgeBaseRepository(session)
         self._generation_repository = VectorIndexGenerationRepository(session)
         self._document_repository = DocumentRepository(session)
@@ -267,17 +274,33 @@ class QueryApplicationService:
             kb_id=kb.id,
             generation=generation.generation,
         )
+        document_summaries: dict[str, str] = {}
         try:
-            manifest = load_generation_manifest(
-                workspace,
-                expected_generation_id=generation.generation,
-                expected_child_manifest_hash=generation.child_chunks_manifest_hash,
-            )
-            chunk_registry = self._artifact_resolver.resolve_registry(
-                workspace,
-                expected_generation_id=generation.generation,
-                expected_child_manifest_hash=generation.child_chunks_manifest_hash,
-            )
+            if hasattr(self._artifact_resolver, "resolve_manifest_registry_and_summaries"):
+                manifest, chunk_registry, document_summaries = (
+                    self._artifact_resolver.resolve_manifest_registry_and_summaries(
+                        workspace,
+                        expected_generation_id=generation.generation,
+                        expected_child_manifest_hash=generation.child_chunks_manifest_hash,
+                    )
+                )
+            elif hasattr(self._artifact_resolver, "resolve_manifest_and_registry"):
+                manifest, chunk_registry = self._artifact_resolver.resolve_manifest_and_registry(
+                    workspace,
+                    expected_generation_id=generation.generation,
+                    expected_child_manifest_hash=generation.child_chunks_manifest_hash,
+                )
+            else:
+                manifest = load_generation_manifest(
+                    workspace,
+                    expected_generation_id=generation.generation,
+                    expected_child_manifest_hash=generation.child_chunks_manifest_hash,
+                )
+                chunk_registry = self._artifact_resolver.resolve_registry(
+                    workspace,
+                    expected_generation_id=generation.generation,
+                    expected_child_manifest_hash=generation.child_chunks_manifest_hash,
+                )
         except GenerationArtifactError as error:
             raise AppError(
                 AppErrorCode.generation_invalid_state,
@@ -289,29 +312,36 @@ class QueryApplicationService:
         # predecessor as inactive while its replacement candidate is still the
         # source of truth for validation.
         citation_document_ids = {
-            str(record.document_name): str(record.document_id)
-            for record in chunk_registry.context_records(
-                knowledge_base_id=kb.id,
-                generation_id=generation.id,
-            ).values()
-            if record.document_name and record.document_id
+            str(doc["document_name"]): str(doc["document_id"])
+            for doc in (getattr(manifest, "documents", ()) or ())
+            if isinstance(doc, dict) and doc.get("document_name") and doc.get("document_id")
         }
+        if not citation_document_ids:
+            citation_document_ids = {
+                str(record.document_name): str(record.document_id)
+                for record in chunk_registry.context_records(
+                    knowledge_base_id=kb.id,
+                    generation_id=generation.id,
+                ).values()
+                if record.document_name and record.document_id
+            }
         remaining_before_rewrite = _remaining_timeout_budget(deadline, total_budget)
         rewrite_budget = min(15.0, remaining_before_rewrite)
         rw_sig = inspect.signature(self._query_rewriter.rewrite)
-        rw_accepts_docs = "document_names" in rw_sig.parameters or any(
+        rw_accepts_varkw = any(
             param.kind is inspect.Parameter.VAR_KEYWORD
             for param in rw_sig.parameters.values()
         )
+        rw_accepts_docs = "document_names" in rw_sig.parameters or rw_accepts_varkw
+        rw_accepts_summaries = "document_summaries" in rw_sig.parameters or rw_accepts_varkw
+        rw_kwargs: dict[str, object] = {}
+        if rw_accepts_docs:
+            rw_kwargs["document_names"] = sorted(citation_document_ids)
+        if rw_accepts_summaries and document_summaries:
+            rw_kwargs["document_summaries"] = document_summaries
         try:
             async with asyncio.timeout(rewrite_budget):
-                rewrite = (
-                    await self._query_rewriter.rewrite(
-                        question, history, document_names=sorted(citation_document_ids)
-                    )
-                    if rw_accepts_docs
-                    else await self._query_rewriter.rewrite(question, history)
-                )
+                rewrite = await self._query_rewriter.rewrite(question, history, **rw_kwargs)
         except TimeoutError as error:
             raise AppError(
                 AppErrorCode.qa_timeout,
@@ -403,6 +433,8 @@ class QueryApplicationService:
             timeout_seconds=remaining_for_runtime,
             enable_thinking=enable_thinking,
             on_delta=on_delta,
+            query_intent=getattr(rewrite, "intent", None),
+            rewrite_target_products=tuple(getattr(rewrite, "target_products", ()) or ()),
         )
         try:
             async with asyncio.timeout(

@@ -422,3 +422,14 @@ export interface OnlineEvaluationBatchResult {
   failed: number
   items: OnlineEvaluationRecord[]
 }
+
+export interface AdminAuthStatus {
+  password_configured: boolean
+  min_password_length: number
+}
+
+export interface AdminAuthTokenResult {
+  token: string
+  expires_in: number
+  password_configured?: boolean
+}

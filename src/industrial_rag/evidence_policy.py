@@ -72,6 +72,12 @@ _CONTINUATION_STEP_PATTERN = re.compile(r"(?:^|\n)\s*[2-9]\.\s")
 _NUMERIC_SPEC_PATTERN = re.compile(
     r"\d+(?:\.\d+)?\s*(?:[a-zA-Z%℃°]+|[路核个块台盘槽口寸页秒分时天年月日倍层级])"
 )
+_BOILERPLATE_CHUNK_PATTERN = re.compile(
+    r"商标声明|商标或者注册商标|版权所有|Copyright|All rights reserved|免责声明|法律声明|商业合同和条款的约束|商业和技术保证|明示或默示的声明或保证|由其各自的所有人拥有|版权属于|受法律保护|追究其相关法律责任|只是为了描述的简洁和方便理解|指代.*Co\.,\s*Ltd",
+    re.I,
+)
+_TOC_PAGE_TAG_PATTERN = re.compile(r"\bP\d{2}\b|·\s*\d{2}\b")
+_FIGURE_CAPTION_PATTERN = re.compile(r"^(?:图|表|Figure|Fig\.|Table)\s*[\dA-Za-z.-]+\b", re.I)
 _LATIN_WORD_PATTERN = re.compile(r"[A-Za-z]{2,}")
 _ASCII_ALPHA_PATTERN = re.compile(r"[A-Za-z]")
 _CJK_CHAR_PATTERN = re.compile(r"[\u3400-\u9fff]")
@@ -255,6 +261,8 @@ def is_toc_chunk(text: str) -> bool:
         return True
     if len(lines) <= 3 and len(text) <= 120 and len(_INLINE_TOC_PAIR_PATTERN.findall(text)) >= 3:
         return True
+    if len(text) <= 500 and len(_TOC_PAGE_TAG_PATTERN.findall(text)) >= 3:
+        return True
     return False
 
 
@@ -264,18 +272,45 @@ def is_heading_only_chunk(text: str) -> bool:
     if len(lines) != 1:
         return False
     line = lines[0]
-    if not line or len(line) >= 32:
+    if not line or len(line) >= 64:
         return False
-    if any(ch in line for ch in ("|", "：", ":", "。", "！", "？", ";", "；", "，", ",")):
+    if line.endswith(".") or any(ch in line for ch in ("|", "：", ":", "。", "！", "？", ";", "；", "，", ",")):
         return False
     if line.startswith(("-", "\\-", "•", "·", "*")):
         return False
     return not bool(_NUMERIC_SPEC_PATTERN.search(line))
 
 
+def is_boilerplate_chunk(text: str) -> bool:
+    """识别独立商标声明、版权与法律免责声明块。"""
+    cleaned = text.strip()
+    return (
+        bool(cleaned)
+        and len(cleaned) <= 450
+        and bool(_BOILERPLATE_CHUNK_PATTERN.search(cleaned))
+    )
+
+
+def is_figure_caption_chunk(text: str) -> bool:
+    """识别独立图注/表题短行（无表格分隔与数值规格）。"""
+    lines = [line.strip().lstrip("#").strip() for line in text.splitlines() if line.strip()]
+    if len(lines) != 1:
+        return False
+    line = lines[0]
+    return (
+        bool(line)
+        and len(line) <= 45
+        and bool(_FIGURE_CAPTION_PATTERN.match(line))
+        and "|" not in line
+        and not _NUMERIC_SPEC_PATTERN.search(line)
+    )
+
+
 def structural_penalty(question: str, text: str) -> int:
-    """对目录页、孤立短标题与非零件问句中的零件清单赋予排序惩罚分。"""
-    if is_toc_chunk(text) or is_heading_only_chunk(text):
+    """对免责声明、目录页、孤立短标题、图注与非零件问句中的零件清单赋予排序惩罚分。"""
+    if is_boilerplate_chunk(text):
+        return 3
+    if is_toc_chunk(text) or is_heading_only_chunk(text) or is_figure_caption_chunk(text):
         return 2
     if _PARTS_LIST_PATTERN.search(text) and not _PARTS_QUERY_PATTERN.search(question):
         return 1
@@ -522,6 +557,9 @@ def select_evidence(question: str, payload: object, *, limit: int = 3, diversify
         for (score, _cross_score, candidate), ok in zip(scored, admitted, strict=True)
         if ok
     ]
+    non_boilerplate = [item for item in admitted_pairs if not is_boilerplate_chunk(item[1].text)]
+    if non_boilerplate:
+        admitted_pairs = non_boilerplate
     if _QUESTION_TROUBLESHOOTING_CUE_PATTERN.search(question):
         actionable_admitted = [
             item for item in admitted_pairs if _ACTIONABLE_EVIDENCE_PATTERN.search(item[1].text)
@@ -530,10 +568,16 @@ def select_evidence(question: str, payload: object, *, limit: int = 3, diversify
             admitted_pairs = actionable_admitted
     cap = min(max(limit, 0), _MAX_SELECTED)
     if not diversify:
-        # 传统路径与多样化路径统一消费 rerank_score 排序信号；无重排分时退化为纯匹配分。
+        # 传统路径保持目录块既定排序兼容，同时将孤立短标签与图注降到正文之后、并保留 rerank_score 信号。
         ranked = sorted(
             admitted_pairs,
-            key=lambda item: (-_combined_sort_score(item[0], item[1].rerank_score), item[1].rank),
+            key=lambda item: (
+                1
+                if (is_heading_only_chunk(item[1].text) or is_figure_caption_chunk(item[1].text))
+                else 0,
+                -_combined_sort_score(item[0], item[1].rerank_score),
+                item[1].rank,
+            ),
         )
         selected = tuple(candidate for _score, candidate in ranked)[:cap]
     else:

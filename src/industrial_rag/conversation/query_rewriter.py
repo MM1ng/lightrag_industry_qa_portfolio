@@ -660,8 +660,12 @@ _REWRITE_SYSTEM_INSTRUCTIONS = """你是产品技术文档问答系统的结构�
    - 当 intent == "spec_overview"（如“介绍他的配置”“它的配置如何”），search_query 统一规范为 `<产品名> 的配置如何`。
    - 当 intent == "product_intro"，search_query 设为 `介绍一下 <产品名>`。
    - 当 intent == "comparison"，target_products 列出两个对比产品，search_query 保留清晰的双产品名与对比属性，如 `<产品A> 和 <产品B> 的 <对比属性>`。
-5. 只能输出合法 JSON，禁止输出 Markdown 代码块外任何说明，字段如下：
-{"history_dependent": true|false, "status": "unchanged|rewritten|ambiguous|failed", "rewrite_reason": "none|pronoun_resolution|ellipsis_resolution|constraint_inheritance", "target_products": ["产品标准名"], "intent": "product_intro|spec_overview|attribute_detail|comparison|other", "standalone_query": "改写后的独立问题或null", "search_query": "用于文档检索的优化查询字符串或null"}"""
+   - 若用户问的是具体数值参数、故障排查、操作步骤、对比或单个已知型号属性（如“1288H V7 属于几 U 几路”“G8600 供电失效率是多少”），不要设为盘点意图，按原规则设为 `attribute_detail` / `spec_overview` / `product_intro` / `comparison` / `other`。
+5. 产品盘点/列举意图识别（单轮与多轮均适用，严格依据候选文档清单）：
+   - `catalog_overview`：当用户询问当前知识库或对应品牌（必须与候选文档清单所属品牌一致，例如清单均为超聚变产品文档时问“超聚变有几个产品线”“超聚变有哪几个产品线”“超聚变有哪些产品”“知识库里都有什么产品”）的整体产品线/产品家族/产品清单时，设 `intent="catalog_overview"`，`target_products` 列出候选文档清单中具有代表性的文档名（覆盖不同产品线，最多 12 个）。**若询问的品牌不属于候选文档清单（如“特斯拉有哪几个产品线”“华为有哪些服务器”），严禁设为 `catalog_overview`，必须设为 `"other"` 且 `target_products=[]`！**
+   - `catalog_topic`：当用户列举或盘点某一具体类别/主题的产品有哪些（如“液冷服务器有哪些”“超融合产品有哪些”“AI 服务器都有哪几款”）且候选文档清单中存在对应主题的产品文档时，设 `intent="catalog_topic"`，`target_products` 必须严格从候选文档清单中挑选确实与该主题相关的真实文档名（挑选时不仅看字面完全一致，也应结合产品定位纳入同属该主题的整机柜、计算节点、算力基础设施或英文手册）。**若候选文档清单中没有任何文档覆盖所问主题（如“超聚变量子计算机有哪些”“航天抗辐射服务器有哪些”），严禁设为 `catalog_topic`，必须设为 `"other"` 且 `target_products=[]`！**
+6. 只能输出合法 JSON，禁止输出 Markdown 代码块外任何说明，字段如下：
+{"history_dependent": true|false, "status": "unchanged|rewritten|ambiguous|failed", "rewrite_reason": "none|pronoun_resolution|ellipsis_resolution|constraint_inheritance", "target_products": ["产品标准名或候选文档名"], "intent": "product_intro|spec_overview|attribute_detail|comparison|catalog_overview|catalog_topic|other", "standalone_query": "改写后的独立问题或null", "search_query": "用于文档检索的优化查询字符串或null"}"""
 
 
 def build_query_rewrite_messages(
@@ -669,15 +673,20 @@ def build_query_rewrite_messages(
     history: Sequence[HistoryItem],
     *,
     document_names: Sequence[str] = (),
+    document_summaries: Mapping[str, str] | None = None,
 ) -> list[dict[str, str]]:
     """Build separated system + user messages for untrusted context boundary."""
     bounded_docs = _select_bounded_document_names(query, history, document_names)
     messages = _format_history_for_prompt(history)
+    doc_lines = []
+    for name in bounded_docs:
+        summary = (document_summaries or {}).get(name) if document_summaries else None
+        doc_lines.append(f"- {name}｜摘要：{summary}" if summary else f"- {name}")
     docs_block = (
         "候选产品文档清单（仅供匹配标准产品名）：\n"
-        + "\n".join(f"- {name}" for name in bounded_docs)
+        + "\n".join(doc_lines)
         + "\n\n"
-        if bounded_docs
+        if doc_lines
         else ""
     )
     user_content = (
@@ -696,9 +705,15 @@ def build_query_rewrite_prompt(
     history: Sequence[HistoryItem],
     *,
     document_names: Sequence[str] = (),
+    document_summaries: Mapping[str, str] | None = None,
 ) -> str:
     """Build the single-string prompt representation for diagnostics and tests."""
-    msgs = build_query_rewrite_messages(query, history, document_names=document_names)
+    msgs = build_query_rewrite_messages(
+        query,
+        history,
+        document_names=document_names,
+        document_summaries=document_summaries,
+    )
     return f"{msgs[0]['content']}\n\n{msgs[1]['content']}"
 
 
@@ -714,6 +729,7 @@ class QueryRewriter:
         history: Sequence[HistoryItem] | None = None,
         *,
         document_names: Sequence[str] = (),
+        document_summaries: Mapping[str, str] | None = None,
     ) -> QueryRewriteResult:
         original = query.strip()
         bounded = _sanitize_history(history or ())
@@ -736,18 +752,42 @@ class QueryRewriter:
             history_message_count=len(bounded),
         )
         if not bounded:
-            return base
-        if self._provider is not None:
+            if not independent or self._provider is None or not document_names:
+                return base
             sig = inspect.signature(self._provider)
-            accepts_docs = "document_names" in sig.parameters or any(
+            accepts_varkw = any(
                 p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
             )
+            accepts_docs = "document_names" in sig.parameters or accepts_varkw
+            accepts_summaries = "document_summaries" in sig.parameters or accepts_varkw
+            call_kwargs: dict[str, Any] = {}
+            if accepts_docs:
+                call_kwargs["document_names"] = document_names
+            if accepts_summaries and document_summaries:
+                call_kwargs["document_summaries"] = document_summaries
             try:
-                raw_payload = (
-                    self._provider(original, bounded, document_names=document_names)
-                    if accepts_docs
-                    else self._provider(original, bounded)
+                raw_payload = self._provider(original, [], **call_kwargs)
+                awaited_payload = await _maybe_await(raw_payload)
+                single_result = self._parse_single_turn_provider_result(
+                    awaited_payload, original, document_names=document_names
                 )
+            except Exception:
+                single_result = None
+            return single_result if single_result is not None else base
+        if self._provider is not None:
+            sig = inspect.signature(self._provider)
+            accepts_varkw = any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+            accepts_docs = "document_names" in sig.parameters or accepts_varkw
+            accepts_summaries = "document_summaries" in sig.parameters or accepts_varkw
+            call_kwargs = {}
+            if accepts_docs:
+                call_kwargs["document_names"] = document_names
+            if accepts_summaries and document_summaries:
+                call_kwargs["document_summaries"] = document_summaries
+            try:
+                raw_payload = self._provider(original, bounded, **call_kwargs)
                 awaited_payload = await _maybe_await(raw_payload)
             except TimeoutError as error:
                 if independent:
@@ -887,7 +927,16 @@ class QueryRewriter:
         raw_intent = payload.get("intent")
         intent = (
             raw_intent
-            if raw_intent in {"product_intro", "spec_overview", "attribute_detail", "comparison", "other"}
+            if raw_intent
+            in {
+                "product_intro",
+                "spec_overview",
+                "attribute_detail",
+                "comparison",
+                "catalog_overview",
+                "catalog_topic",
+                "other",
+            }
             else None
         )
         raw_targets = payload.get("target_products")
@@ -937,6 +986,71 @@ class QueryRewriter:
             history_available=bool(history),
             history_message_count=len(history),
             history_used=dependent,
+            search_query=search_query,
+            intent=intent,
+            target_products=target_products,
+        )
+
+    @staticmethod
+    def _parse_single_turn_provider_result(
+        payload: Any,
+        original: str,
+        *,
+        document_names: Sequence[str] = (),
+    ) -> QueryRewriteResult | None:
+        if isinstance(payload, str):
+            cleaned_payload = payload.strip()
+            if cleaned_payload.startswith("```"):
+                cleaned_payload = re.sub(
+                    r"^```(?:json)?\s*|\s*```$", "", cleaned_payload, flags=re.S
+                ).strip()
+            payload = json.loads(cleaned_payload)
+        if not isinstance(payload, Mapping):
+            return None
+        raw_intent = payload.get("intent")
+        intent = (
+            raw_intent
+            if raw_intent
+            in {
+                "product_intro",
+                "spec_overview",
+                "attribute_detail",
+                "comparison",
+                "catalog_overview",
+                "catalog_topic",
+                "other",
+            }
+            else None
+        )
+        raw_targets = payload.get("target_products")
+        target_products = (
+            tuple(str(item).strip() for item in raw_targets if isinstance(item, str) and item.strip())
+            if isinstance(raw_targets, (list, tuple))
+            else ()
+        )
+        raw_search_query = payload.get("search_query")
+        candidate_search = (
+            raw_search_query.strip()
+            if isinstance(raw_search_query, str) and raw_search_query.strip()
+            else None
+        )
+        search_query = (
+            candidate_search
+            if candidate_search
+            and search_query_preserves_constraints(
+                original, candidate_search, document_names=document_names
+            )
+            else original
+        )
+        return QueryRewriteResult(
+            original_query=original,
+            history_dependent=False,
+            status="unchanged",
+            rewrite_reason="none",
+            standalone_query=original,
+            history_available=False,
+            history_message_count=0,
+            history_used=False,
             search_query=search_query,
             intent=intent,
             target_products=target_products,
@@ -1229,13 +1343,19 @@ def build_openai_query_rewrite_provider(settings: Settings) -> Provider | None:
         history: list[dict[str, str]],
         *,
         document_names: Sequence[str] = (),
+        document_summaries: Mapping[str, str] | None = None,
     ) -> str:
-        messages = build_query_rewrite_messages(query, history, document_names=document_names)
+        messages = build_query_rewrite_messages(
+            query,
+            history,
+            document_names=document_names,
+            document_summaries=document_summaries,
+        )
         response = await client.chat.completions.create(
             model=model,
             messages=messages,
             temperature=0.0,
-            max_tokens=320,
+            max_tokens=360,
             response_format={"type": "json_object"},
             extra_body={"enable_thinking": False},
         )

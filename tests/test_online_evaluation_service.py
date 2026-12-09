@@ -207,7 +207,7 @@ def test_evaluate_record_idempotency_force_and_failure_redaction(isolated_db) ->
     async def _test():
         nonlocal calls
         record_id = await _seed_record(request_id="req-idem")
-        secret = "sk-very-secret-test-token"
+        secret = "dummy-secret-test-token"
 
         async def _ok_judge(_snapshot):
             nonlocal calls
@@ -405,3 +405,56 @@ def test_production_sources_never_mention_ragas() -> None:
         if "ragas" in path.read_text(encoding="utf-8").lower()
     ]
     assert matches == []
+
+
+def test_build_judge_messages_prioritizes_cited_chunks_and_discrete_rubric() -> None:
+    from industrial_rag.services.online_evaluation_service import (
+        _build_judge_messages,
+        _JudgeSnapshot,
+    )
+
+    chunks = tuple(
+        {
+            "chunk_id": f"c-{i}",
+            "document_name": "manual.pdf",
+            "page": i,
+            "content_excerpt": f"chunk excerpt {i}",
+        }
+        for i in range(1, 16)
+    )
+    snap = _JudgeSnapshot(
+        feedback_id="fb-1",
+        request_id="req-1",
+        question="1288H V7 支持多少 DDR5 内存插槽？",
+        answer="支持 32 个 DDR5 内存插槽。[1]",
+        answer_status="answered",
+        citations=({"chunk_id": "c-15", "document_name": "manual.pdf", "page": 15},),
+        retrieved_chunks=chunks,
+    )
+
+    msgs = _build_judge_messages(snap)
+    user_msg = msgs[1]["content"]
+    assert "[1] manual.pdf p.15: chunk excerpt 15" in user_msg
+    assert "拆解为若干独立原子事实声明" in user_msg
+    assert "0.75" in user_msg
+
+
+def test_resolve_online_eval_runtime_supports_endpoint_override(monkeypatch) -> None:
+    from industrial_rag.config import Settings
+    from industrial_rag.services.online_evaluation_service import resolve_online_eval_runtime
+
+    monkeypatch.setenv("ONLINE_EVAL_BASE_URL", "http://127.0.0.1:11434/v1/")
+    monkeypatch.setenv("ONLINE_EVAL_API_KEY", "ollama-local-key")
+    settings = Settings.from_mapping(
+        {
+            "ONLINE_EVAL_SAMPLE_RATE": "1.0",
+            "ONLINE_EVAL_JUDGE_MODEL": "qwen2.5:7b-instruct",
+            "DASHSCOPE_API_KEY": "dashscope-key",
+        }
+    )
+
+    rt = resolve_online_eval_runtime(settings)
+    assert rt.base_url == "http://127.0.0.1:11434/v1"
+    assert rt.api_key == "ollama-local-key"
+    assert rt.judge_model == "qwen2.5:7b-instruct"
+    assert rt.sample_rate == 1.0

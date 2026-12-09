@@ -902,6 +902,8 @@ def _unsupported_assertion_audit(
 def _structured_citation_system_prompt(
     registry: SourceRegistry,
     requirements: RequirementRegistry,
+    *,
+    catalog_mode: bool = False,
 ) -> str:
     """Build the exact child-only provider context for structured citations."""
 
@@ -923,7 +925,11 @@ def _structured_citation_system_prompt(
     return (
         _SYSTEM_PROMPT_BASE
         + "请只输出合法JSON，不要输出Markdown代码块或其他文字。\n"
-        + "只能使用下列 Source ID；不要输出数据库 Chunk ID。每个 answer_point 必须有 1 到 2 个不同 source_ids。\n"
+        + (
+            "只能使用下列 Source ID；不要输出数据库 Chunk ID。每条 answer_point 至少绑定 1 个真实 Source ID（按产品线/类别归纳时可绑定该类对应的多个不同 Source ID）。\n"
+            if catalog_mode
+            else "只能使用下列 Source ID；不要输出数据库 Chunk ID。每个 answer_point 必须有 1 到 2 个不同 source_ids。\n"
+        )
         + "Source 足够时不要添加第二个；没有直接证据的答案点不要输出。\n"
         # The strict "no direct evidence -> no point" rule alone made the model
         # return zero answer points whenever the evidence was fragmented (parts
@@ -945,6 +951,12 @@ def _structured_citation_system_prompt(
         + "涉及多款超聚变产品对比或多份文档时，按产品型号或文档分别回答，不混用规格条件。缺少某项依据时，只填写未解决项，不把检索缺失说成产品不支持或文档未规定；"
         + "只有当某项 Requirement 完全缺少证据或仍有子问题未被现有 Source 直接回答时才列入 unresolved_requirement_ids，已被现有 Source 完整回答的 Requirement 不要列入。\n"
         + "若有答案点且有未解决项，使用 partial_answer；没有答案点时使用 insufficient_evidence。\n"
+        + (
+            "当前为跨文档产品盘点/列举类问题：请根据多份 Source 中实际出现的产品名称、型号与定位，按类别或型号逐项归纳作答，并明确说明基于当前知识库已收录文档整理；每条答案点绑定对应的全部相关 Source ID，不要因为单条 Source 未汇总全部产品而拒答。"
+            "若问题询问‘有几个/有几款/有多少种’，不得因原文未给出公司官方总数而输出空 answer_points 或拒答；必须明确说明‘根据当前知识库已收录文档，共涉及以下几款产品或方案’，并逐项列出具体产品型号与说明、绑定对应 Source ID。\n"
+            if catalog_mode
+            else ""
+        )
         + "输出格式：{\"status\":\"success|partial_answer|insufficient_evidence\",\"answer_points\":[{\"text\":\"...\",\"source_ids\":[\"S1\"]}],\"unresolved_requirement_ids\":[\"R1\"]}\n"
         + f"当前 Requirement IDs：{unresolved}\n\n"
         + "以下是可直接公开引用的 Child Sources：\n"
@@ -1365,6 +1377,8 @@ class LightRAGService:
         chunk_top_k: int = 20,
         enable_thinking: bool | None = None,
         on_delta: Callable[[str], None] | None = None,
+        query_intent: str | None = None,
+        rewrite_target_products: Sequence[str] = (),
     ) -> QueryResult:
         if not self._initialized:
             raise RuntimeError("LightRAG 尚未初始化")
@@ -1415,237 +1429,254 @@ class LightRAGService:
         rerank_scores: dict[str, tuple[int, float]] = {}
         fused: tuple[FusedCandidate, ...] = ()
         rerank_trigger_reason: str | None = "off"
-        if self._sparse_index is None:
-            evidence = await self._backend.aquery_data(normalized_retrieval_question, options)
-            if self._chunk_registry is not None:
-                evidence = self._chunk_registry.hydrate_lightrag_evidence(evidence)
-        else:
-            async def dense_retriever(_query: str) -> list[dict[str, Any]]:
-                dense_payload = await self._backend.aquery_data(normalized_retrieval_question, options)
-                if self._chunk_registry is not None:
-                    dense_payload = self._chunk_registry.hydrate_lightrag_evidence(dense_payload)
-                return _dense_candidates_for_rrf(dense_payload, self._chunk_registry)
-
-            toc_penalty_fn = None
-            if self.settings.toc_penalty_enabled and self._chunk_registry is not None:
-                registry_ref = self._chunk_registry
-
-                def toc_penalty_fn(chunk_id: str) -> bool:
-                    rec = registry_ref.record_for_chunk(chunk_id)
-                    return is_toc_chunk(rec) if rec is not None else False
-
-            fusion_top_k = max(options.chunk_top_k, self.settings.sparse_top_k)
-            fused = await HybridRetriever(
-                dense_retriever=dense_retriever,
-                sparse_index=self._sparse_index,
-                rrf_k=self.settings.rrf_k,
-                toc_penalty_fn=toc_penalty_fn,
-            ).retrieve(
-                normalized_retrieval_question,
-                top_k=fusion_top_k,
+        catalog_scoped = (
+            self._manual_retriever.search_catalog(
+                normalized_question,
+                query_intent=query_intent,
+                target_products=rewrite_target_products,
+                retrieval_query=normalized_retrieval_question,
             )
-            fused_by_id = {candidate.child_chunk_id: candidate for candidate in fused}
-            content_overrides: dict[str, str] = {}
-            page_overrides: dict[str, tuple[str, int]] = {}
-            expanded_rows_by_id: dict[str, dict[str, Any]] = {}
-            if self._procedure_graph is not None and self._chunk_registry is not None and fused:
-                records_map = {
-                    str(rec["chunk_id"]): rec for rec in self._chunk_registry.all_records()
-                }
-                exp_rows, content_overrides = expand_with_procedures(
-                    [
-                        {
-                            "child_chunk_id": candidate.child_chunk_id,
-                            "rank": candidate.rrf_rank,
-                            "rrf_score": candidate.rrf_score,
-                        }
-                        for candidate in fused
-                    ],
-                    records_map,
-                    self._procedure_graph,
-                    limit=fusion_top_k,
-                    max_linked_pages=self.settings.procedure_max_linked_pages,
-                    replace_anchor=True,
-                )
-                expanded_fused: list[FusedCandidate] = []
-                for row in exp_rows:
-                    cid = str(row["child_chunk_id"])
-                    src_cid = str(row.get("source_chunk_id") or cid)
-                    row_page = row.get("page_start")
-                    if row_page is not None and (cid != src_cid or "source_chunk_id" in row):
-                        page_overrides[cid] = (src_cid, int(row_page))
-                    orig = fused_by_id.get(cid)
-                    expanded_fused.append(
-                        FusedCandidate(
-                            child_chunk_id=cid,
-                            rrf_score=(
-                                orig.rrf_score
-                                if orig is not None
-                                else float(row.get("base_score") or 0.0)
-                            ),
-                            rrf_rank=int(row["rank"]),
-                            contributions=orig.contributions if orig is not None else (),
-                        )
-                    )
-                    expanded_rows_by_id[cid] = row
-                fused = tuple(expanded_fused)
-                fused_by_id = {candidate.child_chunk_id: candidate for candidate in fused}
+            if self._manual_retriever is not None
+            and query_intent in ("catalog_overview", "catalog_topic")
+            else None
+        )
+        if catalog_scoped is not None:
+            evidence = {"data": {"chunks": list(catalog_scoped.candidates), "references": []}}
+            scoped = catalog_scoped
+            decision = catalog_scoped.decision
+            rerank_trigger_reason = f"skipped_{catalog_scoped.overview_kind}"
+        else:
+            if self._sparse_index is None:
+                evidence = await self._backend.aquery_data(normalized_retrieval_question, options)
+                if self._chunk_registry is not None:
+                    evidence = self._chunk_registry.hydrate_lightrag_evidence(evidence)
+            else:
+                async def dense_retriever(_query: str) -> list[dict[str, Any]]:
+                    dense_payload = await self._backend.aquery_data(normalized_retrieval_question, options)
+                    if self._chunk_registry is not None:
+                        dense_payload = self._chunk_registry.hydrate_lightrag_evidence(dense_payload)
+                    return _dense_candidates_for_rrf(dense_payload, self._chunk_registry)
 
-            if (
-                self.settings.reranker_enabled
-                and self.settings.reranker_mode == "always"
-                and fused
-            ):
-                always_excl_ids, always_excl_names = (
-                    self._scope_filter.excluded_documents(normalized_question)
-                    if self._scope_filter is not None
-                    else (frozenset(), frozenset())
+                toc_penalty_fn = None
+                if self.settings.toc_penalty_enabled and self._chunk_registry is not None:
+                    registry_ref = self._chunk_registry
+
+                    def toc_penalty_fn(chunk_id: str) -> bool:
+                        rec = registry_ref.record_for_chunk(chunk_id)
+                        return is_toc_chunk(rec) if rec is not None else False
+
+                fusion_top_k = max(options.chunk_top_k, self.settings.sparse_top_k)
+                fused = await HybridRetriever(
+                    dense_retriever=dense_retriever,
+                    sparse_index=self._sparse_index,
+                    rrf_k=self.settings.rrf_k,
+                    toc_penalty_fn=toc_penalty_fn,
+                ).retrieve(
+                    normalized_retrieval_question,
+                    top_k=fusion_top_k,
                 )
-                rerank_candidates = []
-                for candidate in fused:
-                    src_cid = page_overrides.get(
-                        candidate.child_chunk_id, (candidate.child_chunk_id, 0)
-                    )[0]
-                    record = (
-                        self._chunk_registry.record_for_chunk(src_cid)
-                        if self._chunk_registry
-                        else None
+                fused_by_id = {candidate.child_chunk_id: candidate for candidate in fused}
+                content_overrides: dict[str, str] = {}
+                page_overrides: dict[str, tuple[str, int]] = {}
+                expanded_rows_by_id: dict[str, dict[str, Any]] = {}
+                if self._procedure_graph is not None and self._chunk_registry is not None and fused:
+                    records_map = {
+                        str(rec["chunk_id"]): rec for rec in self._chunk_registry.all_records()
+                    }
+                    exp_rows, content_overrides = expand_with_procedures(
+                        [
+                            {
+                                "child_chunk_id": candidate.child_chunk_id,
+                                "rank": candidate.rrf_rank,
+                                "rrf_score": candidate.rrf_score,
+                            }
+                            for candidate in fused
+                        ],
+                        records_map,
+                        self._procedure_graph,
+                        limit=fusion_top_k,
+                        max_linked_pages=self.settings.procedure_max_linked_pages,
+                        replace_anchor=True,
                     )
-                    if record is not None and (
-                        str(record.get("document_id") or "") in always_excl_ids
-                        or str(record.get("document_name") or "") in always_excl_names
-                    ):
-                        continue
-                    rerank_candidates.append(
-                        {
-                            "child_chunk_id": candidate.child_chunk_id,
-                            "content": content_overrides.get(candidate.child_chunk_id)
-                            or str((record or {}).get("content") or ""),
-                            "rrf_score": candidate.rrf_score,
-                        }
-                    )
-                rerank_limit = (
-                    max(options.top_k, len(rerank_candidates))
-                    if self._procedure_graph is not None
-                    else options.top_k
-                )
-                rerank_result = await self._reranker.rerank(
-                    normalized_retrieval_question, rerank_candidates, limit=rerank_limit
-                )
-                rerank_trigger_reason = (
-                    f"always_fallback:{rerank_result.fallback_reason}"
-                    if rerank_result.fallback_reason
-                    else "always"
-                )
-                ordered_ids = [
-                    str(item["child_chunk_id"])
-                    for item in rerank_result.candidates
-                    if str(item.get("child_chunk_id") or "") in fused_by_id
-                ]
-                rerank_scores = {
-                    str(item["child_chunk_id"]): (rank, float(item["rerank_score"]))
-                    for rank, item in enumerate(rerank_result.candidates, 1)
-                    if "rerank_score" in item
-                }
-                if rerank_result.fallback_reason is None and ordered_ids:
-                    if self._procedure_graph is not None:
-                        post_input: list[dict[str, Any]] = []
-                        for rank_idx, cid in enumerate(ordered_ids, 1):
-                            src_cid = page_overrides.get(cid, (cid, 0))[0]
-                            base_row = dict(
-                                expanded_rows_by_id.get(cid)
-                                or {
-                                    "child_chunk_id": cid,
-                                    "source_chunk_id": src_cid,
-                                    "page_start": (
-                                        self._chunk_registry.record_for_chunk(src_cid) or {}
-                                    ).get("page_start"),
-                                    "procedure_id": None,
-                                }
-                            )
-                            base_row["rank"] = rank_idx
-                            if cid in rerank_scores:
-                                base_row["rerank_score"] = rerank_scores[cid][1]
-                            post_input.append(base_row)
-                        completed_rows, post_overrides = complete_linked_after_rerank(
-                            post_input,
-                            self._procedure_graph,
-                            limit=fusion_top_k,
-                            max_linked_pages=self.settings.procedure_max_linked_pages,
-                        )
-                        content_overrides.update(post_overrides)
-                        for row in completed_rows:
-                            cid = str(row["child_chunk_id"])
-                            src_cid = str(row.get("source_chunk_id") or cid)
-                            row_page = row.get("page_start")
-                            if row_page is not None and (cid != src_cid or "source_chunk_id" in row):
-                                page_overrides[cid] = (src_cid, int(row_page))
-                        fused = tuple(
+                    expanded_fused: list[FusedCandidate] = []
+                    for row in exp_rows:
+                        cid = str(row["child_chunk_id"])
+                        src_cid = str(row.get("source_chunk_id") or cid)
+                        row_page = row.get("page_start")
+                        if row_page is not None and (cid != src_cid or "source_chunk_id" in row):
+                            page_overrides[cid] = (src_cid, int(row_page))
+                        orig = fused_by_id.get(cid)
+                        expanded_fused.append(
                             FusedCandidate(
-                                child_chunk_id=str(row["child_chunk_id"]),
+                                child_chunk_id=cid,
                                 rrf_score=(
-                                    fused_by_id[str(row["child_chunk_id"])].rrf_score
-                                    if str(row["child_chunk_id"]) in fused_by_id
+                                    orig.rrf_score
+                                    if orig is not None
                                     else float(row.get("base_score") or 0.0)
                                 ),
                                 rrf_rank=int(row["rank"]),
-                                contributions=(
-                                    fused_by_id[str(row["child_chunk_id"])].contributions
-                                    if str(row["child_chunk_id"]) in fused_by_id
-                                    else ()
-                                ),
+                                contributions=orig.contributions if orig is not None else (),
                             )
-                            for row in completed_rows
                         )
-                    else:
-                        fused = tuple(fused_by_id[cid] for cid in ordered_ids)
-            evidence = _fused_evidence_payload(
-                fused,
-                self._chunk_registry,
-                rerank_scores=rerank_scores,
-                content_overrides=content_overrides,
-                page_overrides=page_overrides,
+                        expanded_rows_by_id[cid] = row
+                    fused = tuple(expanded_fused)
+                    fused_by_id = {candidate.child_chunk_id: candidate for candidate in fused}
+
+                if (
+                    self.settings.reranker_enabled
+                    and self.settings.reranker_mode == "always"
+                    and fused
+                ):
+                    always_excl_ids, always_excl_names = (
+                        self._scope_filter.excluded_documents(normalized_question)
+                        if self._scope_filter is not None
+                        else (frozenset(), frozenset())
+                    )
+                    rerank_candidates = []
+                    for candidate in fused:
+                        src_cid = page_overrides.get(
+                            candidate.child_chunk_id, (candidate.child_chunk_id, 0)
+                        )[0]
+                        record = (
+                            self._chunk_registry.record_for_chunk(src_cid)
+                            if self._chunk_registry
+                            else None
+                        )
+                        if record is not None and (
+                            str(record.get("document_id") or "") in always_excl_ids
+                            or str(record.get("document_name") or "") in always_excl_names
+                        ):
+                            continue
+                        rerank_candidates.append(
+                            {
+                                "child_chunk_id": candidate.child_chunk_id,
+                                "content": content_overrides.get(candidate.child_chunk_id)
+                                or str((record or {}).get("content") or ""),
+                                "rrf_score": candidate.rrf_score,
+                            }
+                        )
+                    rerank_limit = (
+                        max(options.top_k, len(rerank_candidates))
+                        if self._procedure_graph is not None
+                        else options.top_k
+                    )
+                    rerank_result = await self._reranker.rerank(
+                        normalized_retrieval_question, rerank_candidates, limit=rerank_limit
+                    )
+                    rerank_trigger_reason = (
+                        f"always_fallback:{rerank_result.fallback_reason}"
+                        if rerank_result.fallback_reason
+                        else "always"
+                    )
+                    ordered_ids = [
+                        str(item["child_chunk_id"])
+                        for item in rerank_result.candidates
+                        if str(item.get("child_chunk_id") or "") in fused_by_id
+                    ]
+                    rerank_scores = {
+                        str(item["child_chunk_id"]): (rank, float(item["rerank_score"]))
+                        for rank, item in enumerate(rerank_result.candidates, 1)
+                        if "rerank_score" in item
+                    }
+                    if rerank_result.fallback_reason is None and ordered_ids:
+                        if self._procedure_graph is not None:
+                            post_input: list[dict[str, Any]] = []
+                            for rank_idx, cid in enumerate(ordered_ids, 1):
+                                src_cid = page_overrides.get(cid, (cid, 0))[0]
+                                base_row = dict(
+                                    expanded_rows_by_id.get(cid)
+                                    or {
+                                        "child_chunk_id": cid,
+                                        "source_chunk_id": src_cid,
+                                        "page_start": (
+                                            self._chunk_registry.record_for_chunk(src_cid) or {}
+                                        ).get("page_start"),
+                                        "procedure_id": None,
+                                    }
+                                )
+                                base_row["rank"] = rank_idx
+                                if cid in rerank_scores:
+                                    base_row["rerank_score"] = rerank_scores[cid][1]
+                                post_input.append(base_row)
+                            completed_rows, post_overrides = complete_linked_after_rerank(
+                                post_input,
+                                self._procedure_graph,
+                                limit=fusion_top_k,
+                                max_linked_pages=self.settings.procedure_max_linked_pages,
+                            )
+                            content_overrides.update(post_overrides)
+                            for row in completed_rows:
+                                cid = str(row["child_chunk_id"])
+                                src_cid = str(row.get("source_chunk_id") or cid)
+                                row_page = row.get("page_start")
+                                if row_page is not None and (cid != src_cid or "source_chunk_id" in row):
+                                    page_overrides[cid] = (src_cid, int(row_page))
+                            fused = tuple(
+                                FusedCandidate(
+                                    child_chunk_id=str(row["child_chunk_id"]),
+                                    rrf_score=(
+                                        fused_by_id[str(row["child_chunk_id"])].rrf_score
+                                        if str(row["child_chunk_id"]) in fused_by_id
+                                        else float(row.get("base_score") or 0.0)
+                                    ),
+                                    rrf_rank=int(row["rank"]),
+                                    contributions=(
+                                        fused_by_id[str(row["child_chunk_id"])].contributions
+                                        if str(row["child_chunk_id"]) in fused_by_id
+                                        else ()
+                                    ),
+                                )
+                                for row in completed_rows
+                            )
+                        else:
+                            fused = tuple(fused_by_id[cid] for cid in ordered_ids)
+                evidence = _fused_evidence_payload(
+                    fused,
+                    self._chunk_registry,
+                    rerank_scores=rerank_scores,
+                    content_overrides=content_overrides,
+                    page_overrides=page_overrides,
+                )
+            if self._scope_filter is not None:
+                evidence = self._scope_filter.filter_excluded_evidence(
+                    normalized_question, evidence
+                )
+            rerank_flat_scores = (
+                {cid: score for cid, (_rk, score) in rerank_scores.items()}
+                if rerank_scores
+                else None
             )
-        if self._scope_filter is not None:
-            evidence = self._scope_filter.filter_excluded_evidence(
-                normalized_question, evidence
+            scoped = (
+                self._manual_retriever.search(
+                    normalized_retrieval_question,
+                    evidence,
+                    rerank_scores=rerank_flat_scores,
+                    semantic_question=normalized_question,
+                )
+                if self._manual_retriever
+                else None
             )
-        rerank_flat_scores = (
-            {cid: score for cid, (_rk, score) in rerank_scores.items()}
-            if rerank_scores
-            else None
-        )
-        scoped = (
-            self._manual_retriever.search(
-                normalized_retrieval_question,
-                evidence,
-                rerank_scores=rerank_flat_scores,
-                semantic_question=normalized_question,
-            )
-            if self._manual_retriever
-            else None
-        )
-        if scoped is not None:
-            decision = scoped.decision
-        else:
-            decision = select_evidence(
-                normalized_question,
-                evidence,
-                diversify=self.settings.evidence_selection_diversity_enabled,
-            )
-        if (
-            self.settings.reranker_enabled
-            and self.settings.reranker_mode == "conditional"
-        ):
-            scoped, decision, evidence, rerank_result, rerank_trigger_reason = await self._conditional_rerank(
-                semantic_question=normalized_question,
-                retrieval_query=normalized_retrieval_question,
-                options=options,
-                evidence=evidence,
-                scoped=scoped,
-                decision=decision,
-                fused=fused,
-            )
+            if scoped is not None:
+                decision = scoped.decision
+            else:
+                decision = select_evidence(
+                    normalized_question,
+                    evidence,
+                    diversify=self.settings.evidence_selection_diversity_enabled,
+                )
+            if (
+                self.settings.reranker_enabled
+                and self.settings.reranker_mode == "conditional"
+            ):
+                scoped, decision, evidence, rerank_result, rerank_trigger_reason = await self._conditional_rerank(
+                    semantic_question=normalized_question,
+                    retrieval_query=normalized_retrieval_question,
+                    options=options,
+                    evidence=evidence,
+                    scoped=scoped,
+                    decision=decision,
+                    fused=fused,
+                )
         retrieval_ms = (time.perf_counter() - retrieval_started) * 1000
         rerank_applied_flag = bool(
             rerank_result and rerank_result.enabled and rerank_result.fallback_reason is None
@@ -1824,7 +1855,14 @@ class LightRAGService:
                     for item in supplemental_grounding
                 ]
                 completed_evidence.extend(supplemental_evidence)
-        scope_requirements = tuple(f"{name} 的相关要求" for name in scoped.names) if scoped else ()
+        is_catalog = bool(
+            scoped is not None and scoped.overview_kind in ("catalog_overview", "catalog_topic")
+        )
+        scope_requirements = (
+            ()
+            if is_catalog
+            else (tuple(f"{name} 的相关要求" for name in scoped.names) if scoped else ())
+        )
         if not decision.allowed:
             audit = (
                 build_non_generation_audit(
@@ -1933,7 +1971,7 @@ class LightRAGService:
         backend_generate_call_count = 1
         if structured_enabled:
             system_prompt = _structured_citation_system_prompt(
-                source_registry, requirement_registry
+                source_registry, requirement_registry, catalog_mode=is_catalog
             )
             answer = (
                 await self._backend.generate(
@@ -1949,7 +1987,8 @@ class LightRAGService:
                 source_registry,
                 requirement_registry,
                 str(self.settings.qdrant_generation or ""),
-                scoped_question=normalized_question if scoped else "",
+                scoped_question=normalized_question if (scoped and not is_catalog) else "",
+                max_source_ids_per_point=max(4, len(source_registry.entries)) if is_catalog else 2,
             )
         else:
             system_prompt = _generation_system_prompt(context)
@@ -2038,18 +2077,28 @@ class LightRAGService:
                         support_status="supported",
                     )
                 )
-            answer = "\n".join(point.content for point in rendered_points)
-            # Keep every selected, generation-local evidence item bound to the
-            # grounded answer.  Provider source IDs are advisory and may omit
-            # a context item even when it was used to produce the answer;
-            # dropping it here creates a false citation miss across generations.
-            citations = tuple(item.citation for item in grounding_candidates)
-            grounded = GroundedAnswer(
-                answer=answer,
-                citations=citations,
-                answer_points=tuple(rendered_points),
-                status=structured_decision.status,
-            )
+            if not rendered_points or structured_decision.status == "insufficient_evidence":
+                answer = INSUFFICIENT_EVIDENCE_MESSAGE
+                citations = ()
+                grounded = GroundedAnswer(
+                    answer=answer,
+                    citations=(),
+                    answer_points=(),
+                    status="insufficient_evidence",
+                )
+            else:
+                answer = "\n".join(point.content for point in rendered_points)
+                # Keep every selected, generation-local evidence item bound to the
+                # grounded answer.  Provider source IDs are advisory and may omit
+                # a context item even when it was used to produce the answer;
+                # dropping it here creates a false citation miss across generations.
+                citations = tuple(item.citation for item in grounding_candidates)
+                grounded = GroundedAnswer(
+                    answer=answer,
+                    citations=citations,
+                    answer_points=tuple(rendered_points),
+                    status=structured_decision.status,
+                )
         elif (
             structured_decision is not None
             and structured_decision.fallback_mode == "fallback_to_j0_postprocessing"
@@ -2058,18 +2107,24 @@ class LightRAGService:
                 point.text for point in structured_decision.answer_points
                 if condition_links_supported(point.text, tuple(item.text for item in grounding_candidates))
             )
-            grounded = (
-                build_answer_plan(
-                    answer,
-                    grounding_candidates,
-                    citations
-                    + tuple(
-                        item.citation for item in completion_candidates_for_grounding
-                    ),
+            if not answer.strip():
+                answer = INSUFFICIENT_EVIDENCE_MESSAGE
+                citations = ()
+                grounded = None
+                structured_forced_status = "insufficient_evidence"
+            else:
+                grounded = (
+                    build_answer_plan(
+                        answer,
+                        grounding_candidates,
+                        citations
+                        + tuple(
+                            item.citation for item in completion_candidates_for_grounding
+                        ),
+                    )
+                    if self.settings.answer_grounding_enabled
+                    else None
                 )
-                if self.settings.answer_grounding_enabled
-                else None
-            )
         elif structured_decision is not None:
             answer = INSUFFICIENT_EVIDENCE_MESSAGE
             citations = ()
@@ -2303,7 +2358,7 @@ class LightRAGService:
                    for evidence_id in point.evidence_ids} if grounded else set()
         answered_manuals: set[str] = set()
         scope_name_by_label: dict[str, str] = {}
-        if scoped:
+        if scoped and not is_catalog:
             answered_manuals = {
                 citation.source_file
                 for citation, evidence_id in evidence_ids_by_citation.items()

@@ -637,3 +637,49 @@ def test_legacy_lexical_backfill_cli_is_invokable_from_the_project_root() -> Non
 
     assert result.returncode == 0, result.stderr
     assert "--apply" in result.stdout
+
+
+def test_resolver_caches_by_file_stat_and_invalidates_on_disk_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = tmp_path / "workspace"
+    manifest = freeze_generation_child_chunks(
+        workspace,
+        generation_id="g1",
+        document_children=[(_document("doc-1", 1), _child("doc-1", "child-a", "Original Text"))],
+    )
+    snapshot = workspace / "retrieval" / "child_chunks.jsonl"
+    resolver = GenerationArtifactResolver()
+
+    read_calls = 0
+    original_read_bytes = Path.read_bytes
+
+    def counting_read_bytes(path: Path, *args, **kwargs):
+        nonlocal read_calls
+        if path == snapshot:
+            read_calls += 1
+        return original_read_bytes(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_bytes", counting_read_bytes)
+    m1, r1 = resolver.resolve_manifest_and_registry(
+        workspace,
+        expected_generation_id="g1",
+        expected_child_manifest_hash=manifest.child_manifest_hash,
+    )
+    m2, r2 = resolver.resolve_manifest_and_registry(
+        workspace,
+        expected_generation_id="g1",
+        expected_child_manifest_hash=manifest.child_manifest_hash,
+    )
+    assert read_calls == 1
+    assert m1.child_manifest_hash == m2.child_manifest_hash
+    assert r1 is r2
+
+    # Disk tampering changes size/mtime -> stat signature invalidates cache and detects corruption
+    snapshot.write_text('{"chunk_id":"tampered"}\n', encoding="utf-8")
+    with pytest.raises(GenerationArtifactError):
+        resolver.resolve_manifest_and_registry(
+            workspace,
+            expected_generation_id="g1",
+            expected_child_manifest_hash=manifest.child_manifest_hash,
+        )

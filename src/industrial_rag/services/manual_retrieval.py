@@ -21,7 +21,9 @@ from industrial_rag.evidence_policy import (
     EvidenceCandidate,
     EvidenceDecision,
     distinct_terms,
+    is_boilerplate_chunk,
     is_continuation_step,
+    is_figure_caption_chunk,
     is_heading_only_chunk,
     is_toc_chunk,
     match_terms,
@@ -116,6 +118,13 @@ _OVERVIEW_BOILERPLATE = re.compile(
     r"商标声明|版权所有|Copyright|All rights reserved|免责声明|法律声明",
     re.I,
 )
+_MAX_CATALOG_OVERVIEW_SELECTED = 12
+_MAX_CATALOG_TOPIC_SELECTED = 8
+_CATALOG_INTRO_CUE = re.compile(
+    r"产品介绍|产品定位|新一代|推出|解决方案|是针对|面向|基于|架构|feature|handbook|datasheet|rack-scale|liquid-cool",
+    re.I,
+)
+_CATALOG_REPORT_DOC = re.compile(r"发展研究报告|研究报告|可靠性白皮书", re.I)
 _GENERIC_FILENAME_WORDS = frozenset(
     {
         "ansi",
@@ -744,6 +753,224 @@ class ManualRetriever:
             for idx, (cid, page, text) in enumerate(picked)
         )
         return rows, EvidenceDecision(bool(selected), key[1], selected)
+
+    @staticmethod
+    def _catalog_doc_bucket(doc_name: str) -> str:
+        folded = doc_name.casefold()
+        if any(k in folded for k in ("液冷", "fusionpod", "dh120e", "ch121l", "fusionwatt", "电源")):
+            return "liquid_rack_power"
+        if any(k in folded for k in ("g5500", "g8600", "token factory", "fusionone ai")):
+            return "ai_server"
+        if any(k in folded for k in ("fusionone hci", "fusionone compute", "fusionone storage", "vsan")):
+            return "hci_storage_virt"
+        if any(k in folded for k in ("fusiondirector", "fusionos", "智能管理平台", "ibmc")):
+            return "mgmt_os"
+        if any(k in folded for k in ("1288h", "2288h", "2488h", "5288", "机架服务器")):
+            return "general_server"
+        return PurePath(doc_name).stem.split()[0].casefold()
+
+    @staticmethod
+    def _is_substantive_catalog_chunk(cleaned: str) -> bool:
+        return (
+            len(cleaned) >= 30
+            and not is_toc_chunk(cleaned)
+            and not is_heading_only_chunk(cleaned)
+            and not is_figure_caption_chunk(cleaned)
+            and not is_boilerplate_chunk(cleaned)
+            and not bool(_OVERVIEW_BOILERPLATE.search(cleaned))
+        )
+
+    def _resolve_catalog_target_keys(self, target_products: Sequence[str]) -> set[tuple[str, str]]:
+        """将小模型返回的文档名或产品名称精确映射到冻结快照中的真实文档键。"""
+        matched: set[tuple[str, str]] = set()
+        for raw in target_products:
+            target = str(raw).strip().casefold()
+            if not target:
+                continue
+            target_stem = target[:-4] if target.endswith(".pdf") else target
+            exact = [
+                key
+                for key in self._groups
+                if key[1].casefold() == target or PurePath(key[1]).stem.casefold() == target_stem
+            ]
+            if exact:
+                matched.update(exact)
+                continue
+            for key in self._groups:
+                doc_fold = key[1].casefold()
+                aliases = self._aliases.get(key, set())
+                if target in doc_fold or any(
+                    len(alias) >= 3 and (alias == target or alias in target or target in alias)
+                    for alias in aliases
+                ):
+                    matched.add(key)
+        return matched
+
+    def _pick_best_catalog_chunks(
+        self,
+        key: tuple[str, str],
+        *,
+        dense_by_id: Mapping[str, str],
+        dense_ids: set[str],
+        limit: int = 1,
+        target_bonus: float = 0.0,
+        query_terms: Sequence[str] = (),
+    ) -> list[tuple[tuple[float, int, str], str, int, str]]:
+        doc_name = key[1]
+        aliases = self._aliases.get(key, set())
+        is_report = bool(_CATALOG_REPORT_DOC.search(doc_name))
+        scored: list[tuple[tuple[float, int, str], str, int, str]] = []
+        for rec in sorted(
+            self._groups.get(key, ()),
+            key=lambda r: (int(r.get("page_start") or 999), str(r.get("chunk_id") or "")),
+        ):
+            cid = str(rec.get("chunk_id") or "").strip()
+            if not cid:
+                continue
+            text = dense_by_id.get(cid) or str(rec.get("content") or "")
+            cleaned = text.strip()
+            if not self._is_substantive_catalog_chunk(cleaned):
+                continue
+            page = int(rec.get("page_start") or 999)
+            folded = cleaned.casefold()
+            score = target_bonus
+            if query_terms:
+                term_hits = sum(1 for term in query_terms if term in folded)
+                score += min(9.0, 3.0 * term_hits)
+            if page <= 3:
+                score += 3.0
+            elif page <= 6:
+                score += 1.0
+            if any(alias in folded for alias in aliases if len(alias) >= 3):
+                score += 4.0
+            if _CATALOG_INTRO_CUE.search(cleaned):
+                score += 3.0
+            if cid in dense_ids:
+                score += 2.0
+            if "|" in cleaned.splitlines()[0]:
+                score -= 1.0
+            if 60 <= len(cleaned) <= 600:
+                score += 2.0
+            if is_report:
+                score -= 4.0
+            scored.append(((-score, page, cid), cid, int(rec.get("page_start") or 1), text))
+        scored.sort(key=lambda item: item[0])
+        return scored[:limit]
+
+    @staticmethod
+    def _catalog_query_terms(question: str, retrieval_query: str | None) -> tuple[str, ...]:
+        raw_parts = [
+            part.strip().casefold()
+            for part in re.split(r"[\s,，、；;？?!！。]+", f"{retrieval_query or ''} {question}")
+            if len(part.strip()) >= 2
+        ]
+        matched = sorted(match_terms(f"{retrieval_query or ''} {question}"), key=lambda x: (-len(x), x))
+        return tuple(dict.fromkeys([*raw_parts, *matched]))[:24]
+
+    def search_catalog(
+        self,
+        question: str,
+        *,
+        query_intent: str | None,
+        target_products: Sequence[str] = (),
+        retrieval_query: str | None = None,
+        evidence: Mapping[str, Any] | None = None,
+    ) -> ManualSearch | None:
+        """基于小模型 Query Rewrite 识别的盘点意图与候选文档清单执行跨文档正文召回。"""
+        if len(self._groups) < 2 or query_intent not in ("catalog_overview", "catalog_topic"):
+            return None
+
+        dense_chunks = [
+            row
+            for row in ((evidence or {}).get("data", {}).get("chunks") or [])
+            if isinstance(row, Mapping)
+        ]
+        dense_ids = {
+            str(row.get("child_chunk_id") or row.get("chunk_id") or "").strip()
+            for row in dense_chunks
+        }
+        dense_by_id = {
+            str(row.get("child_chunk_id") or row.get("chunk_id") or "").strip(): str(row.get("content") or "")
+            for row in dense_chunks
+        }
+        matched_target_keys = self._resolve_catalog_target_keys(target_products)
+        query_terms = self._catalog_query_terms(question, retrieval_query)
+
+        if query_intent == "catalog_overview":
+            bucketed: dict[str, list[tuple[tuple[float, int, str], tuple[str, str], str, int, str]]] = defaultdict(list)
+            for key in sorted(self._groups.keys(), key=lambda item: item[1].casefold()):
+                picked = self._pick_best_catalog_chunks(
+                    key,
+                    dense_by_id=dense_by_id,
+                    dense_ids=dense_ids,
+                    limit=1,
+                    target_bonus=5.0 if key in matched_target_keys else 0.0,
+                )
+                if picked:
+                    sk, cid, page, text = picked[0]
+                    bucketed[self._catalog_doc_bucket(key[1])].append((sk, key, cid, page, text))
+            if not bucketed:
+                return None
+            for items in bucketed.values():
+                items.sort(key=lambda item: item[0])
+            bucket_order = sorted(bucketed.keys(), key=lambda b: (bucketed[b][0][0][0], b))
+            picked_items: list[tuple[tuple[str, str], str, int, str]] = []
+            depth = 0
+            while len(picked_items) < _MAX_CATALOG_OVERVIEW_SELECTED:
+                progressed = False
+                for bucket in bucket_order:
+                    items = bucketed[bucket]
+                    if depth < len(items):
+                        _sk, key, cid, page, text = items[depth]
+                        picked_items.append((key, cid, page, text))
+                        progressed = True
+                        if len(picked_items) >= _MAX_CATALOG_OVERVIEW_SELECTED:
+                            break
+                if not progressed:
+                    break
+                depth += 1
+        else:
+            if not matched_target_keys:
+                return None
+            doc_chunks: list[tuple[tuple[float, str], tuple[str, str], list[tuple[tuple[float, int, str], str, int, str]]]] = []
+            for key in sorted(matched_target_keys, key=lambda item: item[1].casefold()):
+                picked = self._pick_best_catalog_chunks(
+                    key,
+                    dense_by_id=dense_by_id,
+                    dense_ids=dense_ids,
+                    limit=2,
+                    query_terms=query_terms,
+                )
+                if picked:
+                    doc_chunks.append(((picked[0][0][0], key[1].casefold()), key, picked))
+            if not doc_chunks:
+                return None
+            doc_chunks.sort(key=lambda item: item[0])
+            picked_items = []
+            for depth in range(2):
+                for _dsk, key, chunks in doc_chunks:
+                    if depth < len(chunks):
+                        _csk, cid, page, text = chunks[depth]
+                        picked_items.append((key, cid, page, text))
+                        if len(picked_items) >= _MAX_CATALOG_TOPIC_SELECTED:
+                            break
+                if len(picked_items) >= _MAX_CATALOG_TOPIC_SELECTED:
+                    break
+
+        if not picked_items:
+            return None
+        all_rows: list[dict[str, Any]] = []
+        selected: list[EvidenceCandidate] = []
+        for idx, (key, cid, page, text) in enumerate(picked_items):
+            all_rows.extend(self._rows(key, [cid], {cid: float(len(picked_items) - idx)}))
+            selected.append(EvidenceCandidate(Citation(key[1], page, cid), text, idx))
+        names = tuple(dict.fromkeys(key[1] for key, _, _, _ in picked_items))
+        return ManualSearch(
+            names,
+            EvidenceDecision(True, None, tuple(selected)),
+            tuple(all_rows),
+            overview_kind=query_intent,
+        )
 
     def _pick_spec_overview_candidates(
         self,

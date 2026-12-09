@@ -1,50 +1,225 @@
 <script setup lang="ts">
-import { nextTick, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onMounted, ref, useTemplateRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ApiClient, ApiClientError } from '../../api/client'
+import { ApiClient, ApiClientError, apiClient } from '../../api/client'
 import { useSessionStore } from '../../app/stores/session'
 import { useI18n } from '../../i18n'
 
+type GateMode = 'loading' | 'setup' | 'login' | 'apikey'
+
 const { t } = useI18n()
 
+const mode = ref<GateMode>('loading')
+const passwordConfigured = ref<boolean | null>(null)
+const minPasswordLength = ref(6)
+const statusError = ref(false)
+
+const password = ref('')
+const confirmPassword = ref('')
 const token = ref('')
-const error = ref<{ message: string; field: boolean } | null>(null)
-const tokenInput = useTemplateRef<HTMLInputElement>('tokenInput')
+const error = ref<{ message: string; field: 'password' | 'confirm' | 'token' | 'form' } | null>(null)
 const checking = ref(false)
+
+const passwordInput = useTemplateRef<HTMLInputElement>('passwordInput')
+const confirmInput = useTemplateRef<HTMLInputElement>('confirmInput')
+const tokenInput = useTemplateRef<HTMLInputElement>('tokenInput')
+
 const session = useSessionStore()
 const router = useRouter()
 const route = useRoute()
 
-async function enter() {
-  if (checking.value) return
+const pageHeading = computed(() => {
+  if (mode.value === 'setup') return t('adminGate.setupTitle')
+  if (mode.value === 'login') return t('adminGate.loginTitle')
+  return t('adminGate.title')
+})
+
+const cardHeading = computed(() => {
+  if (mode.value === 'setup') return t('adminGate.setupCardTitle')
+  if (mode.value === 'login') return t('adminGate.loginCardTitle')
+  if (mode.value === 'apikey') return t('adminGate.apiKeyCardTitle')
+  return t('adminGate.cardTitle')
+})
+
+const cardSubheading = computed(() => {
+  if (mode.value === 'setup') return t('adminGate.setupCardSub')
+  if (mode.value === 'login') return t('adminGate.loginCardSub')
+  if (mode.value === 'apikey') return t('adminGate.apiKeyCardSub')
+  return t('adminGate.cardSub')
+})
+
+function redirectTarget(): string {
+  return typeof route.query.redirect === 'string' && route.query.redirect
+    ? route.query.redirect
+    : '/admin/knowledge-bases'
+}
+
+async function loadAuthStatus() {
+  mode.value = 'loading'
+  statusError.value = false
+  error.value = null
+  try {
+    const status = await apiClient.getAdminAuthStatus()
+    passwordConfigured.value = status.password_configured
+    minPasswordLength.value = status.min_password_length || 6
+    mode.value = status.password_configured ? 'login' : 'setup'
+    await nextTick()
+    passwordInput.value?.focus()
+  } catch {
+    statusError.value = true
+    mode.value = 'login'
+  }
+}
+
+onMounted(() => {
+  void loadAuthStatus()
+})
+
+function switchToApiKey() {
+  error.value = null
+  mode.value = 'apikey'
+  void nextTick().then(() => tokenInput.value?.focus())
+}
+
+function switchBackToPassword() {
+  error.value = null
+  if (passwordConfigured.value === null) {
+    void loadAuthStatus()
+    return
+  }
+  mode.value = passwordConfigured.value ? 'login' : 'setup'
+  void nextTick().then(() => passwordInput.value?.focus())
+}
+
+async function focusErrorField() {
+  if (!error.value) return
+  await nextTick()
+  if (error.value.field === 'password') passwordInput.value?.focus()
+  else if (error.value.field === 'confirm') confirmInput.value?.focus()
+  else if (error.value.field === 'token') tokenInput.value?.focus()
+}
+
+async function submitSetup() {
+  const pwd = password.value
+  const confirmPwd = confirmPassword.value
+  if (!pwd || !pwd.trim()) {
+    error.value = { message: t('adminGate.setupPasswordEmpty'), field: 'password' }
+    await focusErrorField()
+    return
+  }
+  if (pwd.length < minPasswordLength.value) {
+    error.value = {
+      message: t('adminGate.passwordTooShort', { min: minPasswordLength.value }),
+      field: 'password',
+    }
+    await focusErrorField()
+    return
+  }
+  if (pwd !== confirmPwd) {
+    error.value = { message: t('adminGate.passwordMismatch'), field: 'confirm' }
+    await focusErrorField()
+    return
+  }
+
+  checking.value = true
+  error.value = null
+  try {
+    const result = await apiClient.setupAdminPassword(pwd, confirmPwd)
+    session.enterAdminMode(result.token, { persist: true })
+    await router.replace(redirectTarget())
+  } catch (cause) {
+    if (cause instanceof ApiClientError) {
+      if (cause.status === 409 && cause.code === 'ADMIN_PASSWORD_ALREADY_SET') {
+        passwordConfigured.value = true
+        mode.value = 'login'
+        confirmPassword.value = ''
+        error.value = { message: t('adminGate.passwordAlreadySet'), field: 'password' }
+      } else if (cause.status === 422) {
+        error.value = { message: cause.message || t('adminGate.passwordTooShort', { min: minPasswordLength.value }), field: 'password' }
+      } else {
+        error.value = { message: t('adminGate.tokenError'), field: 'form' }
+      }
+    } else {
+      error.value = { message: t('adminGate.tokenError'), field: 'form' }
+    }
+  } finally {
+    checking.value = false
+  }
+  await focusErrorField()
+}
+
+async function submitPasswordLogin() {
+  const pwd = password.value
+  if (!pwd || !pwd.trim()) {
+    error.value = { message: t('adminGate.passwordEmpty'), field: 'password' }
+    await focusErrorField()
+    return
+  }
+
+  checking.value = true
+  error.value = null
+  try {
+    const result = await apiClient.loginAdminPassword(pwd)
+    session.enterAdminMode(result.token, { persist: true })
+    await router.replace(redirectTarget())
+  } catch (cause) {
+    if (cause instanceof ApiClientError) {
+      if (cause.status === 401) {
+        error.value = { message: t('adminGate.passwordInvalid'), field: 'password' }
+      } else if (cause.status === 409 && cause.code === 'ADMIN_PASSWORD_NOT_CONFIGURED') {
+        passwordConfigured.value = false
+        mode.value = 'setup'
+        password.value = ''
+        confirmPassword.value = ''
+        error.value = { message: t('adminGate.setupPasswordEmpty'), field: 'password' }
+      } else {
+        error.value = { message: cause.message || t('adminGate.tokenError'), field: 'form' }
+      }
+    } else {
+      error.value = { message: t('adminGate.tokenError'), field: 'form' }
+    }
+  } finally {
+    checking.value = false
+  }
+  await focusErrorField()
+}
+
+async function submitApiKey() {
   const credential = token.value.trim()
   if (!credential) {
-    error.value = { message: t('adminGate.tokenEmpty'), field: true }
-    await nextTick()
-    tokenInput.value?.focus()
+    error.value = { message: t('adminGate.tokenEmpty'), field: 'token' }
+    await focusErrorField()
     return
   }
   checking.value = true
   error.value = null
   try {
     await new ApiClient('', () => credential).verifyAdminAccess()
-    session.enterAdminMode(credential)
-    await router.replace(typeof route.query.redirect === 'string' ? route.query.redirect : '/admin/knowledge-bases')
+    session.enterAdminMode(credential, { persist: true })
+    await router.replace(redirectTarget())
   } catch (cause) {
     const status = cause instanceof ApiClientError ? cause.status : null
     if (status === 401) {
-      error.value = { message: t('adminGate.tokenInvalid'), field: true }
+      error.value = { message: t('adminGate.tokenInvalid'), field: 'token' }
     } else if (status === 403) {
-      error.value = { message: t('adminGate.tokenForbidden'), field: true }
+      error.value = { message: t('adminGate.tokenForbidden'), field: 'token' }
     } else {
-      error.value = { message: t('adminGate.tokenError'), field: false }
+      error.value = { message: t('adminGate.tokenError'), field: 'form' }
     }
   } finally {
     checking.value = false
   }
-  if (error.value?.field) {
-    await nextTick()
-    tokenInput.value?.focus()
+  await focusErrorField()
+}
+
+async function handleSubmit() {
+  if (checking.value || mode.value === 'loading') return
+  if (mode.value === 'setup') {
+    await submitSetup()
+  } else if (mode.value === 'login') {
+    await submitPasswordLogin()
+  } else if (mode.value === 'apikey') {
+    await submitApiKey()
   }
 }
 </script>
@@ -53,7 +228,7 @@ async function enter() {
   <section class="gate-page">
     <div class="gate-copy">
       <span class="eyebrow mono">{{ t('adminGate.eyebrow') }}</span>
-      <h1>{{ t('adminGate.title') }}</h1>
+      <h1>{{ pageHeading }}</h1>
       <p>{{ t('adminGate.desc') }}</p>
       <div class="gate-note">
         <span class="note-badge mono" aria-hidden="true">!</span>
@@ -61,7 +236,7 @@ async function enter() {
       </div>
     </div>
 
-    <form class="gate-card" @submit.prevent="enter">
+    <form class="gate-card" @submit.prevent="handleSubmit">
       <div class="card-head">
         <span class="lock-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
@@ -70,27 +245,100 @@ async function enter() {
           </svg>
         </span>
         <div>
-          <strong>{{ t('adminGate.cardTitle') }}</strong>
-          <small>{{ t('adminGate.cardSub') }}</small>
+          <strong>{{ cardHeading }}</strong>
+          <small>{{ cardSubheading }}</small>
         </div>
       </div>
 
-      <label for="admin-token">{{ t('adminGate.tokenLabel') }}</label>
-      <input
-        id="admin-token"
-        ref="tokenInput"
-        v-model="token"
-        type="password"
-        autocomplete="off"
-        :placeholder="t('adminGate.tokenPlaceholder')"
-        :disabled="checking"
-        :aria-invalid="Boolean(error?.field)"
-        :aria-describedby="error?.field ? 'admin-token-error admin-token-hint' : 'admin-token-hint'"
-        @input="error = null"
-      />
-      <p v-if="error" id="admin-token-error" class="error" role="alert">{{ error.message }}</p>
-      <button class="submit" type="submit" :disabled="checking">{{ checking ? t('adminGate.submitBusy') : t('adminGate.submitIdle') }}</button>
-      <small id="admin-token-hint">{{ t('adminGate.hint') }}</small>
+      <p v-if="mode === 'loading'" class="status-hint">{{ t('adminGate.loading') }}</p>
+
+      <template v-else-if="statusError && mode !== 'apikey'">
+        <p class="error" role="alert">{{ t('adminGate.statusLoadFailed') }}</p>
+        <button class="submit" type="button" @click="loadAuthStatus">{{ t('adminGate.retryStatus') }}</button>
+        <button type="button" class="mode-switch" @click="switchToApiKey">{{ t('adminGate.switchToApiKey') }}</button>
+      </template>
+
+      <template v-else-if="mode === 'setup'">
+        <label for="admin-password">{{ t('adminGate.setupPasswordLabel') }}</label>
+        <input
+          id="admin-password"
+          ref="passwordInput"
+          v-model="password"
+          type="password"
+          autocomplete="new-password"
+          :placeholder="t('adminGate.setupPasswordPlaceholder', { min: minPasswordLength })"
+          :disabled="checking"
+          :aria-invalid="Boolean(error && (error.field === 'password' || error.field === 'form'))"
+          :aria-describedby="error ? 'admin-gate-error admin-gate-hint' : 'admin-gate-hint'"
+          @input="error = null"
+        />
+
+        <label for="admin-password-confirm">{{ t('adminGate.confirmPasswordLabel') }}</label>
+        <input
+          id="admin-password-confirm"
+          ref="confirmInput"
+          v-model="confirmPassword"
+          type="password"
+          autocomplete="new-password"
+          :placeholder="t('adminGate.confirmPasswordPlaceholder')"
+          :disabled="checking"
+          :aria-invalid="Boolean(error && error.field === 'confirm')"
+          :aria-describedby="error ? 'admin-gate-error admin-gate-hint' : 'admin-gate-hint'"
+          @input="error = null"
+        />
+
+        <p v-if="error" id="admin-gate-error" class="error" role="alert">{{ error.message }}</p>
+        <button class="submit" type="submit" :disabled="checking">
+          {{ checking ? t('adminGate.setupSubmitBusy') : t('adminGate.setupSubmitIdle') }}
+        </button>
+        <small id="admin-gate-hint">{{ t('adminGate.setupHint') }}</small>
+        <button type="button" class="mode-switch" @click="switchToApiKey">{{ t('adminGate.switchToApiKey') }}</button>
+      </template>
+
+      <template v-else-if="mode === 'login'">
+        <label for="admin-password">{{ t('adminGate.passwordLabel') }}</label>
+        <input
+          id="admin-password"
+          ref="passwordInput"
+          v-model="password"
+          type="password"
+          autocomplete="current-password"
+          :placeholder="t('adminGate.passwordPlaceholder')"
+          :disabled="checking"
+          :aria-invalid="Boolean(error && (error.field === 'password' || error.field === 'form'))"
+          :aria-describedby="error ? 'admin-gate-error admin-gate-hint' : 'admin-gate-hint'"
+          @input="error = null"
+        />
+
+        <p v-if="error" id="admin-gate-error" class="error" role="alert">{{ error.message }}</p>
+        <button class="submit" type="submit" :disabled="checking">
+          {{ checking ? t('adminGate.loginSubmitBusy') : t('adminGate.loginSubmitIdle') }}
+        </button>
+        <small id="admin-gate-hint">{{ t('adminGate.loginHint') }}</small>
+        <button type="button" class="mode-switch" @click="switchToApiKey">{{ t('adminGate.switchToApiKey') }}</button>
+      </template>
+
+      <template v-else>
+        <label for="admin-token">{{ t('adminGate.tokenLabel') }}</label>
+        <input
+          id="admin-token"
+          ref="tokenInput"
+          v-model="token"
+          type="password"
+          autocomplete="off"
+          :placeholder="t('adminGate.tokenPlaceholder')"
+          :disabled="checking"
+          :aria-invalid="Boolean(error && (error.field === 'token' || error.field === 'form'))"
+          :aria-describedby="error ? 'admin-token-error admin-token-hint' : 'admin-token-hint'"
+          @input="error = null"
+        />
+        <p v-if="error" id="admin-token-error" class="error" role="alert">{{ error.message }}</p>
+        <button class="submit" type="submit" :disabled="checking">
+          {{ checking ? t('adminGate.submitBusy') : t('adminGate.submitIdle') }}
+        </button>
+        <small id="admin-token-hint">{{ t('adminGate.hint') }}</small>
+        <button type="button" class="mode-switch" @click="switchBackToPassword">{{ t('adminGate.switchToPassword') }}</button>
+      </template>
     </form>
   </section>
 </template>
@@ -218,6 +466,12 @@ h1 {
   font-size: 11.5px;
 }
 
+.status-hint {
+  margin: 12px 0;
+  color: var(--color-ink-secondary);
+  font-size: 13px;
+}
+
 .gate-card label {
   color: var(--color-ink);
   font-size: 13px;
@@ -270,6 +524,21 @@ input:focus {
   color: var(--color-muted);
   font-size: 12px;
   line-height: 1.5;
+}
+
+.mode-switch {
+  justify-self: start;
+  padding: 4px 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-brand);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mode-switch:hover {
+  text-decoration: underline;
 }
 
 .error {

@@ -19,6 +19,9 @@ from starlette.requests import Request
 # Routes that may be served to an unauthenticated browser.
 PUBLIC_CASES: tuple[tuple[str, str], ...] = (
     ("GET", "/v1/knowledge-bases"),
+    ("GET", "/v1/admin/auth/status"),
+    ("POST", "/v1/admin/auth/setup"),
+    ("POST", "/v1/admin/auth/login"),
     ("GET", "/v1/knowledge-bases/kb-1/documents/doc-1/source"),
     ("GET", "/v1/knowledge-bases/kb-1/documents/doc-1/source-file"),
     ("GET", "/v1/knowledge-bases/kb-1/graph/overview"),
@@ -75,6 +78,10 @@ PRIVATE_CASES: tuple[tuple[str, str], ...] = (
     ("GET", "/v1/knowledge-bases/kb-1/graph/admin"),
     ("GET", "/v1/feedback"),
     ("GET", "/v1/admin/feedback"),
+    ("POST", "/v1/admin/auth/change-password"),
+    ("POST", "/v1/admin/auth/logout"),
+    ("GET", "/v1/admin/auth/login"),
+    ("GET", "/v1/admin/auth/setup"),
     ("GET", "/metrics"),
 )
 

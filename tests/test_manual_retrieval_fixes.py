@@ -505,3 +505,176 @@ def test_default_selection_ordering_is_unchanged_by_structural_penalty() -> None
 
 def _path_like(source_file: str, page: int, chunk_id: str, text: str) -> dict[str, str]:
     return {"file_path": encode_source_ref(Citation(source_file, page, chunk_id)), "content": text}
+
+
+def _xfusion_catalog_registry() -> ChunkRegistry:
+    return ChunkRegistry.from_records(
+        [
+            {
+                "document_id": "d1",
+                "document_name": "FusionServer 1288H V7 机架服务器规格书.pdf",
+                "chunk_id": "d1-p2-intro",
+                "page_start": 2,
+                "content": "FusionServer 1288H V7 是新一代 1U2 路通用机架服务器，适用于云计算与企业关键业务。",
+            },
+            {
+                "document_id": "d1",
+                "document_name": "FusionServer 1288H V7 机架服务器规格书.pdf",
+                "chunk_id": "d1-p4-bp",
+                "page_start": 4,
+                "content": "超聚变是超聚变数字技术股份有限公司的商标或者注册商标。",
+            },
+            {
+                "document_id": "d2",
+                "document_name": "FusionServer G8600 V7 服务器规格书.pdf",
+                "chunk_id": "d2-p2-intro",
+                "page_start": 2,
+                "content": "FusionServer G8600 V7 是面向大模型训练与推理的 8U AI 算力服务器。",
+            },
+            {
+                "document_id": "d3",
+                "document_name": "算力基础设施产品手册（含 FusionPoD 与 DH120E V8，英文）.pdf",
+                "chunk_id": "d3-p46-pod",
+                "page_start": 46,
+                "content": (
+                    "The FusionPoD rack-scale liquid-cooled server adopts 48 V centralized power supply "
+                    "and blind-mating architecture for high-density computing."
+                ),
+            },
+            {
+                "document_id": "d4",
+                "document_name": "FusionServer CH121L V5 液冷计算节点技术白皮书（版本04）.pdf",
+                "chunk_id": "d4-p5-ch",
+                "page_start": 5,
+                "content": "CH121L V5 是配套全液冷机柜的新一代液冷计算节点服务器，具备高计算密度。",
+            },
+            {
+                "document_id": "d5",
+                "document_name": "FusionDirector IT 智能运维软件彩页.pdf",
+                "chunk_id": "d5-p2-lbl",
+                "page_start": 2,
+                "content": "液冷服务器",
+            },
+            {
+                "document_id": "d5",
+                "document_name": "FusionDirector IT 智能运维软件彩页.pdf",
+                "chunk_id": "d5-p2-fd",
+                "page_start": 2,
+                "content": "FusionDirector 是超聚变智能运维管理软件，支持服务器全生命周期管理与故障预测。",
+            },
+            {
+                "document_id": "d6",
+                "document_name": "FusionOne HCI 超融合解决方案彩页.pdf",
+                "chunk_id": "d6-p2-hci",
+                "page_start": 2,
+                "content": "FusionOne HCI 超融合解决方案深度融合计算、存储与网络虚拟化能力。",
+            },
+        ],
+        source="test",
+    )
+
+
+def test_catalog_inventory_overview_covers_product_lines_without_boilerplate() -> None:
+    retriever = ManualRetriever(_xfusion_catalog_registry())
+    res = retriever.search_catalog(
+        "超聚变有几个产品线",
+        query_intent="catalog_overview",
+        target_products=[
+            "FusionServer 1288H V7 机架服务器规格书.pdf",
+            "FusionServer G8600 V7 服务器规格书.pdf",
+            "FusionOne HCI 超融合解决方案彩页.pdf",
+        ],
+    )
+
+    assert res is not None
+    assert res.overview_kind == "catalog_overview"
+    assert res.decision.allowed is True
+    selected_ids = {c.citation.chunk_id for c in res.decision.selected}
+    assert "d1-p4-bp" not in selected_ids
+    assert "d5-p2-lbl" not in selected_ids
+    assert {
+        "FusionServer 1288H V7 机架服务器规格书.pdf",
+        "FusionServer G8600 V7 服务器规格书.pdf",
+        "算力基础设施产品手册（含 FusionPoD 与 DH120E V8，英文）.pdf",
+        "FusionOne HCI 超融合解决方案彩页.pdf",
+        "FusionDirector IT 智能运维软件彩页.pdf",
+    } <= set(res.names)
+
+
+def test_catalog_inventory_topic_lists_liquid_cooled_servers_and_ignores_label() -> None:
+    retriever = ManualRetriever(_xfusion_catalog_registry())
+    res = retriever.search_catalog(
+        "液冷服务器有哪些",
+        query_intent="catalog_topic",
+        target_products=[
+            "算力基础设施产品手册（含 FusionPoD 与 DH120E V8，英文）.pdf",
+            "FusionServer CH121L V5 液冷计算节点技术白皮书（版本04）.pdf",
+        ],
+    )
+
+    assert res is not None
+    assert res.overview_kind == "catalog_topic"
+    assert res.decision.allowed is True
+    selected_ids = [c.citation.chunk_id for c in res.decision.selected]
+    assert "d5-p2-lbl" not in selected_ids
+    assert "d3-p46-pod" in selected_ids
+    assert "d4-p5-ch" in selected_ids
+
+
+@pytest.mark.parametrize(
+    ("query_intent", "target_products"),
+    [
+        ("catalog_topic", ()),
+        ("catalog_topic", ["不存在的产品手册.pdf"]),
+        ("other", ["FusionServer 1288H V7 机架服务器规格书.pdf"]),
+        ("attribute_detail", ["FusionServer 1288H V7 机架服务器规格书.pdf"]),
+    ],
+)
+def test_catalog_inventory_refuses_unmatched_or_non_catalog_intent(
+    query_intent: str, target_products: list[str] | tuple[str, ...]
+) -> None:
+    retriever = ManualRetriever(_xfusion_catalog_registry())
+    res = retriever.search_catalog(
+        "超聚变量子计算机有哪些",
+        query_intent=query_intent,
+        target_products=target_products,
+    )
+    assert res is None
+
+
+def test_catalog_topic_retrieval_query_terms_boost_relevant_section() -> None:
+    reg = ChunkRegistry.from_records(
+        [
+            {
+                "document_id": "d1",
+                "document_name": "中国信通院 算力中心冷板式液冷发展研究报告（2024）.pdf",
+                "chunk_id": "r-intro",
+                "page_start": 3,
+                "content": "数字经济时代，算力作为新的生产力，广泛融合到社会生产生活的各个方面。",
+            },
+            {
+                "document_id": "d1",
+                "document_name": "中国信通院 算力中心冷板式液冷发展研究报告（2024）.pdf",
+                "chunk_id": "r-xfusion",
+                "page_start": 12,
+                "content": "超聚变冷板式液冷服务器解决方案通过集中供电与总线盲插设计实现 PUE 低至 1.06。",
+            },
+            {
+                "document_id": "d2",
+                "document_name": "FusionServer CH121L V5 液冷计算节点技术白皮书（版本04）.pdf",
+                "chunk_id": "c-main",
+                "page_start": 5,
+                "content": "CH121L V5 是配套全液冷机柜的半宽液冷计算节点服务器。",
+            },
+        ],
+        source="test",
+    )
+    res = ManualRetriever(reg).search_catalog(
+        "液冷服务器有几个，请说明",
+        query_intent="catalog_topic",
+        target_products=["中国信通院 算力中心冷板式液冷发展研究报告（2024）.pdf"],
+        retrieval_query="液冷服务器 冷板式液冷",
+    )
+    assert res is not None
+    selected_ids = [c.citation.chunk_id for c in res.decision.selected]
+    assert selected_ids[0] == "r-xfusion"

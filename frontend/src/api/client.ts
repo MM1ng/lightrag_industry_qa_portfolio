@@ -1,5 +1,7 @@
 import { t } from '../i18n'
 import type {
+  AdminAuthStatus,
+  AdminAuthTokenResult,
   ApiErrorShape,
   ChatHistoryItem,
   FeedbackInput,
@@ -265,6 +267,43 @@ export class ApiClient {
       segments: Number.isInteger(rawSegments) && rawSegments > 0 ? rawSegments : 1,
       truncated: response.headers.get('X-Voice-Truncated') === 'true',
     }
+  }
+
+  async getAdminAuthStatus(): Promise<AdminAuthStatus> {
+    return this.request<AdminAuthStatus>('/v1/admin/auth/status')
+  }
+
+  async setupAdminPassword(password: string, confirmPassword: string): Promise<AdminAuthTokenResult> {
+    return this.request<AdminAuthTokenResult>('/v1/admin/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify({ password, confirm_password: confirmPassword }),
+    })
+  }
+
+  async loginAdminPassword(password: string): Promise<AdminAuthTokenResult> {
+    return this.request<AdminAuthTokenResult>('/v1/admin/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    })
+  }
+
+  async changeAdminPassword(input: {
+    currentPassword?: string
+    newPassword: string
+    confirmPassword: string
+  }): Promise<AdminAuthTokenResult> {
+    return this.request<AdminAuthTokenResult>('/v1/admin/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({
+        current_password: input.currentPassword || null,
+        new_password: input.newPassword,
+        confirm_password: input.confirmPassword,
+      }),
+    })
+  }
+
+  async logoutAdmin(): Promise<void> {
+    await this.request('/v1/admin/auth/logout', { method: 'POST' })
   }
 
   async verifyAdminAccess(): Promise<void> {

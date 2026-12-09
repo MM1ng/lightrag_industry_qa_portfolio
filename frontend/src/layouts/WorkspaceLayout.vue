@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '../app/stores/session'
-import { apiClient } from '../api/client'
+import { ApiClient, ApiClientError, apiClient } from '../api/client'
 import AppStatusBadge from '../components/AppStatusBadge.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { useI18n, type Locale } from '../i18n'
@@ -16,6 +16,13 @@ const router = useRouter()
 const pendingKb = ref('')
 const showClearDialog = ref(false)
 const showMobileNav = ref(false)
+const showPasswordDialog = ref(false)
+const currentPassword = ref('')
+const newPassword = ref('')
+const confirmNewPassword = ref('')
+const passwordBusy = ref(false)
+const passwordError = ref('')
+const passwordSuccess = ref('')
 const theme = ref<'light' | 'dark'>('light')
 const railRef = useTemplateRef<HTMLElement>('railRef')
 const mobileMenuBtn = useTemplateRef<HTMLButtonElement>('mobileMenuBtn')
@@ -115,6 +122,9 @@ onMounted(() => {
     // 忽略本地存储读取异常
   }
   void loadReadiness()
+  if (session.hasAdminAccess) {
+    void verifyRestoredAdminSession()
+  }
 })
 
 onBeforeUnmount(() => {
@@ -172,8 +182,82 @@ function clearChat() {
   if (session.messages.length) showClearDialog.value = true
 }
 
+async function verifyRestoredAdminSession() {
+  try {
+    await new ApiClient('', () => session.adminToken).verifyAdminAccess()
+  } catch (cause) {
+    const status = cause instanceof ApiClientError ? cause.status : null
+    if (status === 401 || status === 403) {
+      session.leaveAdminMode()
+      if (route.meta.requiresAdmin) {
+        void router.replace({ path: '/admin/login', query: { redirect: route.fullPath } })
+      }
+    }
+  }
+}
+
+function openPasswordDialog() {
+  currentPassword.value = ''
+  newPassword.value = ''
+  confirmNewPassword.value = ''
+  passwordError.value = ''
+  passwordSuccess.value = ''
+  showPasswordDialog.value = true
+  closeMobileNav()
+}
+
+function closePasswordDialog() {
+  if (passwordBusy.value) return
+  showPasswordDialog.value = false
+}
+
+async function submitPasswordChange() {
+  if (passwordBusy.value) return
+  if (!newPassword.value || !newPassword.value.trim()) {
+    passwordError.value = t('adminPassword.newEmpty')
+    return
+  }
+  if (newPassword.value.length < 6) {
+    passwordError.value = t('adminPassword.tooShort')
+    return
+  }
+  if (newPassword.value !== confirmNewPassword.value) {
+    passwordError.value = t('adminPassword.mismatch')
+    return
+  }
+  passwordBusy.value = true
+  passwordError.value = ''
+  passwordSuccess.value = ''
+  try {
+    const result = await new ApiClient('', () => session.adminToken).changeAdminPassword({
+      currentPassword: currentPassword.value,
+      newPassword: newPassword.value,
+      confirmPassword: confirmNewPassword.value,
+    })
+    session.enterAdminMode(result.token, { persist: true })
+    passwordSuccess.value = t('adminPassword.saved')
+    currentPassword.value = ''
+    newPassword.value = ''
+    confirmNewPassword.value = ''
+  } catch (cause) {
+    if (cause instanceof ApiClientError && cause.status === 401) {
+      passwordError.value = t('adminPassword.currentWrong')
+    } else if (cause instanceof ApiClientError && cause.message) {
+      passwordError.value = cause.message
+    } else {
+      passwordError.value = t('adminPassword.saveFailed')
+    }
+  } finally {
+    passwordBusy.value = false
+  }
+}
+
 function leaveAdmin() {
+  const token = session.adminToken
   session.leaveAdminMode()
+  if (token) {
+    void new ApiClient('', () => token).logoutAdmin().catch(() => undefined)
+  }
   router.push('/chat')
 }
 </script>
@@ -286,14 +370,22 @@ function leaveAdmin() {
           </svg>
           <span>{{ t('admin.entry') }}</span>
         </RouterLink>
-        <button v-else type="button" class="admin-entry" @click="leaveAdmin">
-          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-            <polyline points="16 17 21 12 16 7" />
-            <line x1="21" y1="12" x2="9" y2="12" />
-          </svg>
-          <span>{{ t('admin.exit') }}</span>
-        </button>
+        <template v-else>
+          <button type="button" class="admin-entry admin-entry--secondary" @click="openPasswordDialog">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4" />
+            </svg>
+            <span>{{ t('admin.changePassword') }}</span>
+          </button>
+          <button type="button" class="admin-entry" @click="leaveAdmin">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+              <polyline points="16 17 21 12 16 7" />
+              <line x1="21" y1="12" x2="9" y2="12" />
+            </svg>
+            <span>{{ t('admin.exit') }}</span>
+          </button>
+        </template>
         <small>{{ t('rail.tagline') }}</small>
       </div>
     </aside>
@@ -410,6 +502,68 @@ function leaveAdmin() {
       @cancel="showClearDialog = false"
       @confirm="showClearDialog = false; session.clearChat()"
     />
+
+    <Teleport to="body">
+      <div
+        v-if="showPasswordDialog"
+        class="pwd-backdrop"
+        role="presentation"
+        @click.self="closePasswordDialog"
+        @keydown.esc="closePasswordDialog"
+      >
+        <section class="pwd-dialog" role="dialog" aria-modal="true" :aria-label="t('adminPassword.title')">
+          <p class="pwd-kicker mono">{{ t('adminPassword.kicker') }}</p>
+          <h2>{{ t('adminPassword.title') }}</h2>
+          <p class="pwd-desc">{{ t('adminPassword.desc') }}</p>
+          <form class="pwd-form" @submit.prevent="submitPasswordChange">
+            <label for="pwd-current">{{ t('adminPassword.currentLabel') }}</label>
+            <input
+              id="pwd-current"
+              v-model="currentPassword"
+              type="password"
+              autocomplete="current-password"
+              :placeholder="t('adminPassword.currentPlaceholder')"
+              :disabled="passwordBusy"
+              @input="passwordError = ''; passwordSuccess = ''"
+            />
+
+            <label for="pwd-new">{{ t('adminPassword.newLabel') }}</label>
+            <input
+              id="pwd-new"
+              v-model="newPassword"
+              type="password"
+              autocomplete="new-password"
+              :placeholder="t('adminPassword.newPlaceholder')"
+              :disabled="passwordBusy"
+              @input="passwordError = ''; passwordSuccess = ''"
+            />
+
+            <label for="pwd-confirm">{{ t('adminPassword.confirmLabel') }}</label>
+            <input
+              id="pwd-confirm"
+              v-model="confirmNewPassword"
+              type="password"
+              autocomplete="new-password"
+              :placeholder="t('adminPassword.confirmPlaceholder')"
+              :disabled="passwordBusy"
+              @input="passwordError = ''; passwordSuccess = ''"
+            />
+
+            <p v-if="passwordError" class="pwd-alert pwd-alert--error" role="alert">{{ passwordError }}</p>
+            <p v-if="passwordSuccess" class="pwd-alert pwd-alert--ok" role="status">{{ passwordSuccess }}</p>
+
+            <div class="pwd-actions">
+              <button type="button" class="pwd-btn pwd-btn--quiet" :disabled="passwordBusy" @click="closePasswordDialog">
+                {{ t('dialog.cancel') }}
+              </button>
+              <button type="submit" class="pwd-btn pwd-btn--primary" :disabled="passwordBusy">
+                {{ passwordBusy ? t('adminPassword.saveBusy') : t('adminPassword.saveIdle') }}
+              </button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -577,6 +731,131 @@ nav a.router-link-active .nav-icon {
   border-color: var(--color-brand-border);
   background: var(--color-brand-soft);
   color: var(--color-brand);
+}
+
+.admin-entry--secondary {
+  color: var(--color-ink-secondary);
+  font-weight: 500;
+}
+
+.pwd-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: var(--color-backdrop);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.pwd-dialog {
+  width: min(440px, 100%);
+  padding: 26px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 20px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-overlay);
+}
+
+.pwd-kicker {
+  margin: 0 0 8px;
+  color: var(--color-brand);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.pwd-dialog h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--color-ink);
+}
+
+.pwd-desc {
+  margin: 0 0 16px;
+  color: var(--color-ink-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.pwd-form {
+  display: grid;
+  gap: 10px;
+}
+
+.pwd-form label {
+  color: var(--color-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.pwd-form input {
+  width: 100%;
+  min-height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-subtle);
+  color: var(--color-ink);
+  font-size: 13.5px;
+}
+
+.pwd-form input:focus {
+  outline: none;
+  border-color: var(--color-brand);
+  background: var(--color-surface);
+  box-shadow: 0 0 0 3px var(--color-focus);
+}
+
+.pwd-alert {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.pwd-alert--error {
+  border: 1px solid var(--color-danger-border);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.pwd-alert--ok {
+  border: 1px solid var(--color-brand-border);
+  background: var(--color-brand-soft);
+  color: var(--color-brand);
+}
+
+.pwd-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.pwd-btn {
+  min-height: 36px;
+  padding: 0 16px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-control);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pwd-btn--quiet {
+  color: var(--color-ink-secondary);
+  background: var(--color-surface);
+}
+
+.pwd-btn--primary {
+  border: 0;
+  color: #ffffff;
+  background: var(--color-brand-gradient);
+  box-shadow: var(--color-brand-glow);
 }
 
 .rail-footer small {

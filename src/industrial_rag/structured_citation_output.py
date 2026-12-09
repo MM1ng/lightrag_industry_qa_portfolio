@@ -406,6 +406,7 @@ def validate_structured_citation_output(
     generation_id: str,
     *,
     scoped_question: str = "",
+    max_source_ids_per_point: int = 2,
 ) -> StructuredCitationDecision:
     """Validate the minimum output contract and derive its consistent status."""
 
@@ -423,7 +424,7 @@ def validate_structured_citation_output(
     parsed_sha = _sha256(parsed.model_dump(mode="json"))
     reasons: list[str] = []
     for point in points:
-        if len(point.source_ids) > 2:
+        if len(point.source_ids) > max_source_ids_per_point:
             reasons.append("too_many_source_ids")
         if len(set(point.source_ids)) != len(point.source_ids):
             reasons.append("duplicate_source_id")

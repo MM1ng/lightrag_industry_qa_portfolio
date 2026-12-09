@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, BadRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from industrial_rag.config import DEFAULT_BAILIAN_BASE_URL, Settings
@@ -23,8 +23,8 @@ from industrial_rag.repositories.online_evaluation_repository import OnlineEvalu
 
 logger = logging.getLogger(__name__)
 
-MAX_CONTEXT_CHUNKS = 8
-MAX_CONTEXT_CHARS = 4000
+MAX_CONTEXT_CHUNKS = 12
+MAX_CONTEXT_CHARS = 5000
 MAX_RATIONALE_CHARS = 500
 MAX_BATCH_LIMIT = 20
 
@@ -87,7 +87,9 @@ JudgeCallable = Callable[[_JudgeSnapshot], Awaitable[JudgeOutput]]
 
 
 def resolve_online_eval_runtime(settings: Settings | None = None) -> OnlineEvalRuntime:
-    """Resolve online evaluation config from Settings with safe env fallback."""
+    """Resolve online evaluation config from Settings with safe env override."""
+    override_base = os.environ.get("ONLINE_EVAL_BASE_URL", "").strip().rstrip("/")
+    override_key = os.environ.get("ONLINE_EVAL_API_KEY", "").strip()
     if settings is not None:
         judge_model = (
             settings.online_eval_judge_model
@@ -100,8 +102,8 @@ def resolve_online_eval_runtime(settings: Settings | None = None) -> OnlineEvalR
             judge_model=judge_model,
             timeout_seconds=settings.online_eval_timeout_seconds,
             max_concurrency=settings.online_eval_max_concurrency,
-            base_url=settings.llm_base_url,
-            api_key=settings.api_key or _env_api_key(),
+            base_url=override_base or settings.llm_base_url,
+            api_key=override_key or settings.api_key or _env_api_key(),
         )
 
     sample_rate = _parse_float_env("ONLINE_EVAL_SAMPLE_RATE", 0.0, minimum=0.0, maximum=1.0)
@@ -113,7 +115,8 @@ def resolve_online_eval_runtime(settings: Settings | None = None) -> OnlineEvalR
         or "qwen-plus"
     )
     base_url = (
-        os.environ.get("LLM_BASE_URL", "").strip().rstrip("/")
+        override_base
+        or os.environ.get("LLM_BASE_URL", "").strip().rstrip("/")
         or DEFAULT_BAILIAN_BASE_URL
     )
     return OnlineEvalRuntime(
@@ -122,7 +125,7 @@ def resolve_online_eval_runtime(settings: Settings | None = None) -> OnlineEvalR
         timeout_seconds=timeout_seconds,
         max_concurrency=max_concurrency,
         base_url=base_url,
-        api_key=_env_api_key(),
+        api_key=override_key or _env_api_key(),
     )
 
 
@@ -173,13 +176,24 @@ class OpenAIOnlineJudge:
             base_url=self._runtime.base_url,
             timeout=self._runtime.timeout_seconds,
         )
+        messages = _build_judge_messages(snapshot)
         try:
-            completion = await client.chat.completions.create(
-                model=self._runtime.judge_model,
-                temperature=0.0,
-                max_tokens=512,
-                messages=_build_judge_messages(snapshot),
-            )
+            try:
+                completion = await client.chat.completions.create(
+                    model=self._runtime.judge_model,
+                    temperature=0.0,
+                    max_tokens=512,
+                    messages=messages,
+                    response_format={"type": "json_object"},
+                    extra_body={"enable_thinking": False},
+                )
+            except (BadRequestError, TypeError):
+                completion = await client.chat.completions.create(
+                    model=self._runtime.judge_model,
+                    temperature=0.0,
+                    max_tokens=512,
+                    messages=messages,
+                )
             content = ""
             if completion.choices:
                 content = completion.choices[0].message.content or ""
@@ -517,9 +531,24 @@ def _to_snapshot(feedback: AnswerFeedbackRecord) -> _JudgeSnapshot:
 
 
 def _build_judge_messages(snapshot: _JudgeSnapshot) -> list[dict[str, str]]:
+    cited_ids = {
+        str(c.get("chunk_id") or "").strip()
+        for c in snapshot.citations
+        if isinstance(c, Mapping) and str(c.get("chunk_id") or "").strip()
+    }
+    ordered_chunks = [
+        chunk
+        for _prio, _idx, chunk in sorted(
+            (
+                (0 if str(chunk.get("chunk_id") or "").strip() in cited_ids else 1, idx, chunk)
+                for idx, chunk in enumerate(snapshot.retrieved_chunks)
+            ),
+            key=lambda item: (item[0], item[1]),
+        )
+    ]
     context_lines: list[str] = []
     used_chars = 0
-    for idx, chunk in enumerate(snapshot.retrieved_chunks[:MAX_CONTEXT_CHUNKS], start=1):
+    for idx, chunk in enumerate(ordered_chunks[:MAX_CONTEXT_CHUNKS], start=1):
         doc = str(chunk.get("document_name") or "未知手册")
         page = chunk.get("page") or "?"
         excerpt = str(chunk.get("content_excerpt") or "").strip()
@@ -541,17 +570,21 @@ def _build_judge_messages(snapshot: _JudgeSnapshot) -> list[dict[str, str]]:
 
     if snapshot.answer_status in {"insufficient_evidence", "refused"}:
         rubric = (
-            "当前系统对该问题作出了拒答/证据不足回复。请评估：\n"
-            "1. faithfulness (0~1): 拒答是否合理（若检索片段确实不足以回答则为 0.9~1.0；若检索片段明明包含明确答案却误拒答则给 0.0~0.4）。\n"
-            "2. answer_relevance (0~1): 拒答表达是否清晰切题、礼貌告知未找到依据。\n"
-            "3. citation_support (0~1): 拒答时引用是否保持为空且无编造来源（无引用且未编造来源给 1.0）。"
+            "当前系统对该问题作出了拒答/证据不足回复。请严格对照【检索片段】评估：\n"
+            "1. faithfulness：若检索片段确实不包含所问事实/指标（或仅有免责声明、目录、无关条目），合理拒答给 1.0；"
+            "若仅部分无关给 0.75；若检索片段明明包含明确答案却误拒答，给 0.0~0.25。\n"
+            "2. answer_relevance：拒答表达是否清晰切题、诚实说明未检索到依据（清晰合理给 0.9~1.0）。\n"
+            "3. citation_support：拒答时引用是否保持为空且无编造来源（无引用且未编造来源给 1.0；否则给 0.0）。"
         )
     else:
         rubric = (
-            "请对比【用户问题】、【模型回答】、【检索片段】与【返回引用】，按 0.0~1.0 客观评分：\n"
-            "1. faithfulness (0~1): 模型回答中的关键事实、数值与操作条件是否完全忠实于【检索片段】且无无中生有。\n"
-            "2. answer_relevance (0~1): 模型回答是否直接、完整地回应了【用户问题】。\n"
-            "3. citation_support (0~1): 【返回引用】的文档与页码是否真实支撑模型回答内容（有幻觉引用或核心结论缺少引用支撑则扣分）。"
+            "请先在内部将【模型回答】拆解为若干独立原子事实声明（产品型号、数值、单位、前提条件），逐条核对【检索片段】与【返回引用】，按离散锚点客观评分：\n"
+            "1. faithfulness：1.0=全部事实/数值/条件均有检索片段直接支撑；0.75=主体忠实仅有轻微归纳措辞；"
+            "0.5=部分陈述缺少原文直接支撑；0.25=存在明显数值/型号/条件错误；0.0=严重编造或与原文矛盾。\n"
+            "2. answer_relevance：1.0=直接完整回应用户所问（跨文档盘点/计数问题基于已收录文档逐项列举亦给 0.9~1.0）；"
+            "0.5=仅覆盖部分子问题或轻微偏题；0.0=完全答非所问。\n"
+            "3. citation_support：1.0=核心结论均有真实对应的文档与页码引用支撑且无错引；"
+            "0.5=部分结论缺少引用或页码不完全对应；0.0=无引用支撑或编造来源。"
         )
 
     system_prompt = (

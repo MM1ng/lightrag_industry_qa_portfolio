@@ -15,9 +15,16 @@ import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePath
+import re
 from typing import Any
 
+from industrial_rag.evidence_policy import (
+    is_boilerplate_chunk,
+    is_figure_caption_chunk,
+    is_heading_only_chunk,
+    is_toc_chunk,
+)
 from industrial_rag.runtime_chunk_hydration import ChunkRegistry
 
 CHUNK_MANIFEST_SCHEMA_VERSION = 2
@@ -337,25 +344,113 @@ def load_generation_parent_records(
     return [dict(record) for record in evidence.parent_records]
 
 
+def _artifact_stat_signature(workspace: Path) -> tuple[tuple[str, int, int], ...]:
+    """Capture file mtime_ns and size for generation retrieval artifacts to validate cache hits."""
+    retrieval_dir = generation_retrieval_dir(workspace)
+    required = (_MANIFEST_FILENAME, _SNAPSHOT_FILENAME, _LEXICAL_INDEX_FILENAME)
+    signature: list[tuple[str, int, int]] = []
+    for filename in required:
+        path = retrieval_dir / filename
+        try:
+            st = path.stat()
+        except OSError as error:
+            raise GenerationArtifactError(f"generation retrieval artifact stat failed: {filename}") from error
+        signature.append((filename, st.st_mtime_ns, st.st_size))
+    parent_path = retrieval_dir / _PARENT_SNAPSHOT_FILENAME
+    try:
+        pst = parent_path.stat()
+        signature.append((_PARENT_SNAPSHOT_FILENAME, pst.st_mtime_ns, pst.st_size))
+    except OSError:
+        signature.append((_PARENT_SNAPSHOT_FILENAME, 0, -1))
+    return tuple(signature)
+
+
+_SUMMARY_INTRO_RE = re.compile(
+    r"产品介绍|产品定位|新一代|推出|解决方案|是针对|面向|基于|架构|adopts|designed|rack-scale|liquid-cool",
+    re.I,
+)
+_SUMMARY_STEM_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{2,}")
+
+
+def build_document_summaries(chunk_registry: ChunkRegistry, *, max_chars: int = 90) -> dict[str, str]:
+    """Extract a cached one-line substantive summary per document for query rewriting."""
+    by_doc: dict[str, list[Mapping[str, Any]]] = {}
+    for rec in chunk_registry.all_records():
+        doc_name = str(rec.get("document_name") or "").strip()
+        if doc_name:
+            by_doc.setdefault(doc_name, []).append(rec)
+
+    summaries: dict[str, str] = {}
+    for doc_name, recs in by_doc.items():
+        stem = PurePath(doc_name).stem
+        stem_tokens = {
+            tok.casefold()
+            for tok in _SUMMARY_STEM_TOKEN_RE.findall(stem)
+            if tok.casefold() not in {"pdf", "server", "white", "paper", "manual", "manuals"}
+        }
+        best_score: tuple[float, int, str] | None = None
+        best_text = ""
+        for rec in recs:
+            raw = str(rec.get("content") or "")
+            cleaned = re.sub(r"\s+", " ", raw).strip()
+            if (
+                len(cleaned) < 30
+                or is_toc_chunk(raw)
+                or is_heading_only_chunk(raw)
+                or is_figure_caption_chunk(raw)
+                or is_boilerplate_chunk(raw)
+            ):
+                continue
+            folded = cleaned.casefold()
+            score = sum(4.0 for tok in stem_tokens if tok in folded)
+            if _SUMMARY_INTRO_RE.search(cleaned):
+                score += 2.0
+            first_line = raw.strip().splitlines()[0]
+            if 50 <= len(cleaned) <= 500 and "|" not in first_line:
+                score += 1.5
+            page = int(rec.get("page_start") or 999)
+            if page <= 5:
+                score += 1.5
+            sort_key = (-score, page, str(rec.get("chunk_id") or ""))
+            if best_score is None or sort_key < best_score:
+                best_score = sort_key
+                best_text = cleaned
+        if best_text:
+            summaries[doc_name] = (
+                best_text if len(best_text) <= max_chars else best_text[: max_chars - 1].rstrip() + "…"
+            )
+    return summaries
+
+
 class GenerationArtifactResolver:
-    """Resolve generation-local registries with manifest-aware cache invalidation."""
+    """Resolve generation-local registries with stat- and manifest-aware cache invalidation."""
 
     def __init__(self) -> None:
         self._registries: dict[tuple[str, str, str, str], ChunkRegistry] = {}
+        self._entries: dict[
+            tuple[str, str, str],
+            tuple[tuple[tuple[str, int, int], ...], GenerationManifest, ChunkRegistry, dict[str, str]],
+        ] = {}
 
-    def resolve_registry(
+    def resolve_manifest_registry_and_summaries(
         self,
         workspace: Path,
         *,
         expected_generation_id: str,
-        expected_child_manifest_hash: str,
-    ) -> ChunkRegistry:
+        expected_child_manifest_hash: str | None,
+    ) -> tuple[GenerationManifest, ChunkRegistry, dict[str, str]]:
+        workspace_key = str(Path(workspace).resolve())
+        stat_sig = _artifact_stat_signature(workspace)
+        entry_key = (workspace_key, expected_generation_id, expected_child_manifest_hash or "")
+        cached_entry = self._entries.get(entry_key)
+        if cached_entry is not None and cached_entry[0] == stat_sig:
+            return cached_entry[1], cached_entry[2], cached_entry[3]
+
         evidence = _load_validated_generation_artifact(
             workspace,
             expected_generation_id=expected_generation_id,
             expected_child_manifest_hash=expected_child_manifest_hash,
         )
-        workspace_key = str(Path(workspace).resolve())
         key = (
             workspace_key,
             evidence.manifest.generation_id,
@@ -367,6 +462,8 @@ class GenerationArtifactResolver:
         ]
         for cached in stale:
             self._registries.pop(cached, None)
+        for cached_k in [k for k in self._entries if k[0] == workspace_key and k != entry_key]:
+            self._entries.pop(cached_k, None)
         registry = self._registries.get(key)
         if registry is None:
             registry = ChunkRegistry.from_records(
@@ -375,12 +472,47 @@ class GenerationArtifactResolver:
                 parent_records=evidence.parent_records,
             )
             self._registries[key] = registry
+        summaries = build_document_summaries(registry)
+        self._entries[entry_key] = (stat_sig, evidence.manifest, registry, summaries)
+        return evidence.manifest, registry, summaries
+
+    def resolve_manifest_and_registry(
+        self,
+        workspace: Path,
+        *,
+        expected_generation_id: str,
+        expected_child_manifest_hash: str | None,
+    ) -> tuple[GenerationManifest, ChunkRegistry]:
+        manifest, registry, _summaries = self.resolve_manifest_registry_and_summaries(
+            workspace,
+            expected_generation_id=expected_generation_id,
+            expected_child_manifest_hash=expected_child_manifest_hash,
+        )
+        return manifest, registry
+
+    def resolve_registry(
+        self,
+        workspace: Path,
+        *,
+        expected_generation_id: str,
+        expected_child_manifest_hash: str | None,
+    ) -> ChunkRegistry:
+        _manifest, registry = self.resolve_manifest_and_registry(
+            workspace,
+            expected_generation_id=expected_generation_id,
+            expected_child_manifest_hash=expected_child_manifest_hash,
+        )
         return registry
 
     def invalidate(self, workspace: Path) -> None:
         workspace_key = str(Path(workspace).resolve())
         for cached in [key for key in self._registries if key[0] == workspace_key]:
             self._registries.pop(cached, None)
+        for cached_k in [k for k in self._entries if k[0] == workspace_key]:
+            self._entries.pop(cached_k, None)
+
+
+DEFAULT_ARTIFACT_RESOLVER = GenerationArtifactResolver()
 
 
 def _snapshot_records(document_children: Iterable[tuple[Any, Any]]) -> list[dict[str, object]]:
