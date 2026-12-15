@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -57,6 +58,7 @@ from industrial_rag.rate_limit import (
 from industrial_rag.routers import (
     admin_auth,
     admin_diagnostics,
+    dify,
     documents,
     evaluation,
     feedback,
@@ -191,6 +193,8 @@ class QueryResponse(BaseModel):
     generation_id: str | None = None
     partial_reason: str | None = None
     evidence: list[EvidenceResponse] = []
+    thinking_content: str | None = None
+    thinking_ms: int | None = None
 
 
 class PublicError(BaseModel):
@@ -225,7 +229,7 @@ _ERRORS: dict[str, tuple[int, str, bool]] = {
     "ADMIN_PASSWORD_ALREADY_SET": (409, "管理员密码已设置，请直接登录。", False),
     "ADMIN_PASSWORD_NOT_CONFIGURED": (409, "尚未设置管理员密码，请先完成首次密码设置。", False),
     "ADMIN_PASSWORD_INVALID": (401, "管理员密码错误，请重新输入。", False),
-    "ADMIN_PASSWORD_POLICY": (422, "密码长度需为 6～128 位非空字符，且两次输入必须一致。", False),
+    "ADMIN_PASSWORD_POLICY": (422, "密码长度需为 6-128 位非空字符，且两次输入必须一致。", False),
     "INTERNAL_ERROR": (500, "系统内部错误，请稍后重试。", False),
 }
 
@@ -537,6 +541,8 @@ def _project_kb_answer(
         "request_id": request_id, "trace_id": trace_id, "latency_ms": latency_ms,
         "retrieved_chunk_ids": list(result.retrieval_chunk_ids), "shadow_audit": audit,
         "generation_id": generation_id,
+        "thinking_content": result.thinking_content,
+        "thinking_ms": result.thinking_ms,
     }
     if result.answer_status == "safety_blocked":
         return QueryResponse(**base, status="safety_blocked", answer=_ERRORS["SAFETY_POLICY_BLOCKED"][1],
@@ -1029,9 +1035,9 @@ def _sse_event(payload: Mapping[str, Any]) -> bytes:
 
 
 async def _query_event_stream(
-    runner: Callable[[Callable[[str], None]], Awaitable[dict[str, Any]]],
+    runner: Callable[..., Awaitable[dict[str, Any]]],
 ) -> AsyncIterator[bytes]:
-    """Relay a query as SSE: stage, then deltas, then the validated payload.
+    """Relay a query as SSE: stage, thinking/deltas, then the validated payload.
 
     The deltas are a *preview*.  Citation grounding needs the complete answer, so
     the only authoritative result is the ``final`` event — it carries exactly the
@@ -1040,31 +1046,49 @@ async def _query_event_stream(
     client is expected to replace the preview with it.
     """
 
-    events: asyncio.Queue[str] = asyncio.Queue()
+    events: asyncio.Queue[tuple[Literal["thinking", "delta"], str]] = asyncio.Queue()
 
     def _on_delta(text: str) -> None:
         if text:
-            events.put_nowait(text)
+            events.put_nowait(("delta", text))
 
-    task = asyncio.create_task(runner(_on_delta))
+    def _on_thinking(text: str) -> None:
+        if text:
+            events.put_nowait(("thinking", text))
+
+    params = inspect.signature(runner).parameters
+    accepts_thinking = (
+        len(params) >= 2
+        or any(p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD) for p in params.values())
+        or "on_thinking" in params
+    )
+    coro = runner(_on_delta, _on_thinking) if accepts_thinking else runner(_on_delta)
+    task = asyncio.create_task(coro)
     try:
         yield _sse_event({"type": "stage", "stage": "retrieving"})
+        thinking_started = False
         generating = False
         last_keepalive = time.monotonic()
         while True:
             if task.done() and events.empty():
                 break
             try:
-                text = await asyncio.wait_for(events.get(), timeout=_SSE_POLL_SECONDS)
+                kind, text = await asyncio.wait_for(events.get(), timeout=_SSE_POLL_SECONDS)
             except TimeoutError:
                 if time.monotonic() - last_keepalive >= _SSE_KEEPALIVE_SECONDS:
                     last_keepalive = time.monotonic()
                     yield b": keep-alive\n\n"
                 continue
-            if not generating:
-                generating = True
-                yield _sse_event({"type": "stage", "stage": "generating"})
-            yield _sse_event({"type": "delta", "text": text})
+            if kind == "thinking":
+                if not thinking_started and not generating:
+                    thinking_started = True
+                    yield _sse_event({"type": "stage", "stage": "thinking"})
+                yield _sse_event({"type": "thinking", "text": text})
+            else:
+                if not generating:
+                    generating = True
+                    yield _sse_event({"type": "stage", "stage": "generating"})
+                yield _sse_event({"type": "delta", "text": text})
         try:
             payload = await task
         except AppError as error:
@@ -1719,6 +1743,7 @@ def create_app(
         generation_id: str | None = None,
         background_tasks: BackgroundTasks | None = None,
         on_delta: Callable[[str], None] | None = None,
+        on_thinking: Callable[[str], None] | None = None,
     ) -> QueryResponse | JSONResponse:
         request_id = _request_id_for(request)
         trace_id = _trace_id_for(request)
@@ -1769,6 +1794,7 @@ def create_app(
                         enable_thinking=payload.enable_thinking,
                         retrieval_mode=payload.retrieval_mode,
                         on_delta=on_delta,
+                        on_thinking=on_thinking,
                     )
                 else:
                     execution = await service.query_generation(
@@ -1782,6 +1808,7 @@ def create_app(
                         enable_thinking=payload.enable_thinking,
                         retrieval_mode=payload.retrieval_mode,
                         on_delta=on_delta,
+                        on_thinking=on_thinking,
                     )
         except AppError as error:
             if error.code == "index_not_ready":
@@ -1882,7 +1909,10 @@ def create_app(
         carries the same payload the non-streaming endpoint returns.
         """
 
-        async def _runner(on_delta: Callable[[str], None]) -> dict[str, Any]:
+        async def _runner(
+            on_delta: Callable[[str], None],
+            on_thinking: Callable[[str], None] | None = None,
+        ) -> dict[str, Any]:
             background_tasks = BackgroundTasks()
             response = await _execute_kb_query(
                 kb_id,
@@ -1890,6 +1920,7 @@ def create_app(
                 request,
                 background_tasks=background_tasks,
                 on_delta=on_delta,
+                on_thinking=on_thinking,
             )
             # A client can submit feedback or close its connection on the final event.
             await background_tasks()
@@ -1930,6 +1961,7 @@ def create_app(
 
     application.include_router(admin_auth.router)
     application.include_router(admin_diagnostics.router)
+    application.include_router(dify.router)
     application.include_router(feedback.router)
     application.include_router(evaluation.router)
     application.include_router(feedback.compat_router)

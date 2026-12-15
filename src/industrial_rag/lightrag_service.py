@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any, Literal, Protocol, cast
@@ -143,6 +144,9 @@ class QueryResult:
     grounding_failure_categories: tuple[str, ...] = ()
     citation_evidence_ids: tuple[str, ...] = ()
     unresolved_requirements: tuple[str, ...] = ()
+    thinking_content: str | None = None
+    thinking_ms: int | None = None
+    retrieved_records: tuple[dict[str, Any], ...] = ()
 
 
 class LightRAGBackend(Protocol):
@@ -165,6 +169,7 @@ class LightRAGBackend(Protocol):
         response_format: dict[str, str] | None = None,
         enable_thinking: bool | None = None,
         on_delta: Callable[[str], None] | None = None,
+        on_thinking: Callable[[str], None] | None = None,
     ) -> str: ...
 
 
@@ -215,18 +220,22 @@ class _OfficialBackend:
         response_format: dict[str, str] | None = None,
         enable_thinking: bool | None = None,
         on_delta: Callable[[str], None] | None = None,
+        on_thinking: Callable[[str], None] | None = None,
     ) -> str:
         """Generate one answer.
 
-        When ``on_delta`` is provided the upstream model is asked to stream and
-        every fragment is reported as it arrives.  The validated answer is still
-        built from the complete text: citation grounding needs the whole answer,
-        so the fragments are a preview, not the result.
+        When ``on_delta`` or ``on_thinking`` is provided the upstream model is
+        asked to stream and every fragment is reported as it arrives.  The
+        validated answer is still built from the complete text: citation
+        grounding needs the whole answer, so the fragments are a preview, not
+        the result.
         """
         options: dict[str, Any] = {"response_format": response_format} if response_format else {}
         if enable_thinking is not None:
             options["enable_thinking"] = enable_thinking
-        if on_delta is None:
+        if on_thinking is not None:
+            options["on_thinking"] = on_thinking
+        if on_delta is None and on_thinking is None:
             result = await self._llm_model_func(question, system_prompt=system_prompt, **options)
             if not isinstance(result, str):
                 raise RuntimeError("LightRAG LLM returned a streaming response unexpectedly")
@@ -235,7 +244,7 @@ class _OfficialBackend:
             question, system_prompt=system_prompt, stream=True, **options
         )
         if isinstance(stream, str):
-            if stream:
+            if stream and on_delta is not None:
                 on_delta(stream)
             return stream
         pieces: list[str] = []
@@ -243,7 +252,8 @@ class _OfficialBackend:
             text = chunk if isinstance(chunk, str) else ""
             if text:
                 pieces.append(text)
-                on_delta(text)
+                if on_delta is not None:
+                    on_delta(text)
         return "".join(pieces)
 
 
@@ -292,9 +302,10 @@ def build_official_backend(
             system_prompt: str | None = None,
             history_messages: list[dict[str, Any]] | None = None,
             **kwargs: Any,
-        ) -> str:
+        ) -> Any:
             nonlocal active_model_index
             kwargs.pop("model", None)
+            on_thinking_cb = kwargs.pop("on_thinking", None)
             requested_thinking = kwargs.pop("enable_thinking", None)
             effective_thinking = (
                 settings.llm_enable_thinking
@@ -313,6 +324,57 @@ def build_official_backend(
                 if settings.model_fallback_enabled
                 else (settings.llm_model,)
             )
+            if kwargs.get("stream") and on_thinking_cb is not None:
+                from openai import AsyncOpenAI
+
+                messages: list[dict[str, str]] = []
+                if system_prompt:
+                    messages.append({"role": "system", "content": system_prompt})
+                if history_messages:
+                    messages.extend(history_messages)
+                messages.append({"role": "user", "content": prompt})
+                client = AsyncOpenAI(api_key=settings.api_key, base_url=settings.llm_base_url)
+                for model_index in range(active_model_index, len(configured_models)):
+                    model = configured_models[model_index]
+                    create_kwargs: dict[str, Any] = {
+                        "model": model,
+                        "messages": messages,
+                        "stream": True,
+                    }
+                    if kwargs.get("response_format"):
+                        create_kwargs["response_format"] = kwargs["response_format"]
+                    if kwargs.get("extra_body"):
+                        create_kwargs["extra_body"] = kwargs["extra_body"]
+                    try:
+                        raw_stream = await client.chat.completions.create(**create_kwargs)
+                    except Exception as error:
+                        if (
+                            not _is_model_failover_error(error)
+                            or model_index == len(configured_models) - 1
+                        ):
+                            raise
+                        logger.warning(
+                            "DashScope model %s unavailable; trying configured fallback model.",
+                            model,
+                        )
+                        continue
+                    active_model_index = model_index
+
+                    async def _iter_content(stream_obj: Any = raw_stream) -> AsyncIterator[str]:
+                        async for chunk in stream_obj:
+                            choices = getattr(chunk, "choices", None) or ()
+                            if not choices:
+                                continue
+                            delta = choices[0].delta
+                            rc = getattr(delta, "reasoning_content", None)
+                            if isinstance(rc, str) and rc:
+                                on_thinking_cb(rc)
+                            cc = getattr(delta, "content", None)
+                            if isinstance(cc, str) and cc:
+                                yield cc
+
+                    return _iter_content()
+                raise RuntimeError("所有配置的 DashScope 模型均不可用")
             for model_index in range(active_model_index, len(configured_models)):
                 model = configured_models[model_index]
                 try:
@@ -953,7 +1015,7 @@ def _structured_citation_system_prompt(
         + "若有答案点且有未解决项，使用 partial_answer；没有答案点时使用 insufficient_evidence。\n"
         + (
             "当前为跨文档产品盘点/列举类问题：请根据多份 Source 中实际出现的产品名称、型号与定位，按类别或型号逐项归纳作答，并明确说明基于当前知识库已收录文档整理；每条答案点绑定对应的全部相关 Source ID，不要因为单条 Source 未汇总全部产品而拒答。"
-            "若问题询问‘有几个/有几款/有多少种’，不得因原文未给出公司官方总数而输出空 answer_points 或拒答；必须明确说明‘根据当前知识库已收录文档，共涉及以下几款产品或方案’，并逐项列出具体产品型号与说明、绑定对应 Source ID。\n"
+            "若问题询问'有几个/有几款/有多少种'，不得因原文未给出公司官方总数而输出空 answer_points 或拒答；必须明确说明'根据当前知识库已收录文档，共涉及以下几款产品或方案'，并逐项列出具体产品型号与说明、绑定对应 Source ID。\n"
             if catalog_mode
             else ""
         )
@@ -1377,8 +1439,10 @@ class LightRAGService:
         chunk_top_k: int = 20,
         enable_thinking: bool | None = None,
         on_delta: Callable[[str], None] | None = None,
+        on_thinking: Callable[[str], None] | None = None,
         query_intent: str | None = None,
         rewrite_target_products: Sequence[str] = (),
+        retrieve_only: bool = False,
     ) -> QueryResult:
         if not self._initialized:
             raise RuntimeError("LightRAG 尚未初始化")
@@ -1917,6 +1981,61 @@ class LightRAGService:
             for index, item in enumerate(completed_context, 1)
         )
         grounding_candidates = tuple(decision.selected) + completion_candidates_for_grounding + supplemental_grounding
+        if retrieve_only:
+            dify_records: list[dict[str, Any]] = []
+            seen_cids: set[str] = set()
+            for idx, item in enumerate(grounding_candidates, 1):
+                cid = str(item.citation.chunk_id or "")
+                if cid and cid in seen_cids:
+                    continue
+                if cid:
+                    seen_cids.add(cid)
+                raw_score = rerank_scores.get(cid, (idx, None))[1] if rerank_scores else None
+                if raw_score is not None:
+                    score = min(1.0, max(0.01, round(float(raw_score), 4)))
+                else:
+                    score = round(max(0.50, 0.96 - 0.05 * (idx - 1)), 4)
+                dify_records.append(
+                    {
+                        "title": f"{item.citation.source_file}（第 {item.citation.page_number} 页）",
+                        "content": f"[来源：{item.citation.source_file}，第 {item.citation.page_number} 页]\n{item.text}",
+                        "score": score,
+                        "metadata": {
+                            "document_name": item.citation.source_file,
+                            "page": int(item.citation.page_number),
+                            "chunk_id": cid,
+                            "retrieval_mode": mode,
+                        },
+                    }
+                )
+            trace = _build_retrieval_trace(
+                original_query=question,
+                normalized_query=normalized_question,
+                options=options,
+                retrieved=retrieved,
+                selected=decision.selected,
+                cited=(),
+                normalization_ms=normalization_ms,
+                retrieval_ms=retrieval_ms,
+                evidence_selection_ms=evidence_selection_ms,
+                feature_flags=_phase10b3i_trace_flags(self.settings),
+                normalization=normalization,
+                completion_candidates=completion_candidates,
+                completed_evidence=completed_evidence,
+                provider_contexts=(),
+                completion_applied=bool(completed_context),
+                **rerank_trace_kwargs,
+            )
+            return QueryResult(
+                "",
+                tuple(item.citation for item in grounding_candidates),
+                mode,
+                retrieval_chunk_ids,
+                retrieval_meta,
+                trace,
+                "success",
+                retrieved_records=tuple(dify_records),
+            )
         context = _selected_context(decision.selected)
         if completed_context:
             context += "\n\n" + "\n\n".join(
@@ -1963,7 +2082,41 @@ class LightRAGService:
         requirement_registry = RequirementRegistry.from_requirements(scope_requirements + coverage_requirements)
         # Only pass the callback when streaming was requested: third-party
         # backends implement the protocol without it.
-        generate_kwargs: dict[str, Any] = {} if on_delta is None else {"on_delta": on_delta}
+        effective_thinking = (
+            self.settings.llm_enable_thinking if enable_thinking is None else enable_thinking
+        )
+        thinking_pieces: list[str] = []
+        thinking_started_at: float | None = None
+        thinking_ended_at: float | None = None
+
+        def _capture_thinking(text: str) -> None:
+            nonlocal thinking_started_at
+            if not text:
+                return
+            if thinking_started_at is None:
+                thinking_started_at = time.perf_counter()
+            thinking_pieces.append(text)
+            if on_thinking is not None:
+                on_thinking(text)
+
+        def _forward_delta(text: str) -> None:
+            nonlocal thinking_ended_at
+            if thinking_started_at is not None and thinking_ended_at is None:
+                thinking_ended_at = time.perf_counter()
+            if on_delta is not None:
+                on_delta(text)
+
+        generate_kwargs: dict[str, Any] = {}
+        if on_delta is not None:
+            generate_kwargs["on_delta"] = _forward_delta
+        if on_thinking is not None or (on_delta is not None and effective_thinking is True):
+            sig = inspect.signature(self._backend.generate)
+            accepts_varkw = any(
+                param.kind is inspect.Parameter.VAR_KEYWORD
+                for param in sig.parameters.values()
+            )
+            if accepts_varkw or "on_thinking" in sig.parameters:
+                generate_kwargs["on_thinking"] = _capture_thinking
         if enable_thinking is not None:
             generate_kwargs["enable_thinking"] = enable_thinking
         structured_decision: StructuredCitationDecision | None = None
@@ -2002,6 +2155,12 @@ class LightRAGService:
                     normalized_question, context, system_prompt, **generate_kwargs
                 )
             ).strip()
+        thinking_content = "".join(thinking_pieces).strip() or None
+        thinking_ms = (
+            max(0, round(((thinking_ended_at or time.perf_counter()) - thinking_started_at) * 1000))
+            if thinking_content is not None and thinking_started_at is not None
+            else None
+        )
         if not answer:
             audit = (
                 build_non_generation_audit(
@@ -2039,6 +2198,8 @@ class LightRAGService:
                 retrieval_chunk_ids,
                 retrieval_meta,
                 trace,
+                thinking_content=thinking_content,
+                thinking_ms=thinking_ms,
             )
         citations = tuple(item.citation for item in decision.selected)
         if structured_decision is not None and structured_decision.valid:
@@ -2394,4 +2555,6 @@ class LightRAGService:
             grounded.failure_categories if grounded else (),
             citation_evidence_ids=tuple(evidence_ids_by_citation.get(item, "") for item in final_citations),
             unresolved_requirements=tuple(display_unresolved),
+            thinking_content=thinking_content,
+            thinking_ms=thinking_ms,
         )

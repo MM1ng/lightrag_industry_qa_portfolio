@@ -51,8 +51,10 @@ class AsyncLightRAGService:
         chunk_top_k: int = 20,
         enable_thinking: bool | None = None,
         on_delta: Callable[[str], None] | None = None,
+        on_thinking: Callable[[str], None] | None = None,
         query_intent: str | None = None,
         rewrite_target_products: Sequence[str] = (),
+        retrieve_only: bool = False,
     ) -> QueryResult:
         if not self._initialized:
             raise RuntimeError("Service not initialized")
@@ -61,6 +63,8 @@ class AsyncLightRAGService:
             "top_k": top_k,
             "chunk_top_k": chunk_top_k,
             "on_delta": on_delta,
+            "on_thinking": on_thinking,
+            "retrieve_only": retrieve_only,
         }
         if retrieval_query is not None:
             kwargs["retrieval_query"] = retrieval_query

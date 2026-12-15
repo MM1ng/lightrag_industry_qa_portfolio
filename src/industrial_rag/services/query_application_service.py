@@ -75,8 +75,10 @@ async def _run_query_with_timeout(
     timeout_seconds: float,
     enable_thinking: bool | None = None,
     on_delta: Callable[[str], None] | None = None,
+    on_thinking: Callable[[str], None] | None = None,
     query_intent: str | None = None,
     rewrite_target_products: tuple[str, ...] = (),
+    retrieve_only: bool = False,
 ) -> QueryResult:
     """Execute one runtime query under a hard deadline.
 
@@ -96,10 +98,14 @@ async def _run_query_with_timeout(
     if on_delta is not None:
         # Runtimes that predate streaming keep their original call shape.
         query_kwargs["on_delta"] = on_delta
+    if on_thinking is not None:
+        query_kwargs["on_thinking"] = on_thinking
     if query_intent is not None:
         query_kwargs["query_intent"] = query_intent
     if rewrite_target_products:
         query_kwargs["rewrite_target_products"] = rewrite_target_products
+    if retrieve_only:
+        query_kwargs["retrieve_only"] = True
     sig = inspect.signature(runtime.query)
     accepts_varkw = any(
         param.kind is inspect.Parameter.VAR_KEYWORD
@@ -155,6 +161,7 @@ class QueryApplicationService:
         enable_thinking: bool | None = None,
         retrieval_mode: str | None = None,
         on_delta: Callable[[str], None] | None = None,
+        on_thinking: Callable[[str], None] | None = None,
     ) -> GenerationQueryResult:
         request_started = time.monotonic()
         total_budget = float(self._base_settings.qa_request_timeout_seconds)
@@ -179,6 +186,7 @@ class QueryApplicationService:
             enable_thinking=enable_thinking,
             retrieval_mode=retrieval_mode,
             on_delta=on_delta,
+            on_thinking=on_thinking,
             deadline=deadline,
             request_started=request_started,
         )
@@ -194,6 +202,7 @@ class QueryApplicationService:
         enable_thinking: bool | None = None,
         retrieval_mode: str | None = None,
         on_delta: Callable[[str], None] | None = None,
+        on_thinking: Callable[[str], None] | None = None,
     ) -> GenerationQueryResult:
         request_started = time.monotonic()
         total_budget = float(self._base_settings.qa_request_timeout_seconds)
@@ -217,6 +226,42 @@ class QueryApplicationService:
             enable_thinking=enable_thinking,
             retrieval_mode=retrieval_mode,
             on_delta=on_delta,
+            on_thinking=on_thinking,
+            deadline=deadline,
+            request_started=request_started,
+        )
+
+    async def retrieve_active(
+        self,
+        kb_id: str,
+        question: str,
+        *,
+        retrieval_mode: str | None = None,
+        top_k: int | None = None,
+    ) -> GenerationQueryResult:
+        """Execute retrieval and evidence selection only (skip LLM generation) for external RAG integrations."""
+        request_started = time.monotonic()
+        total_budget = float(self._base_settings.qa_request_timeout_seconds)
+        deadline = request_started + total_budget
+        try:
+            async with asyncio.timeout(_remaining_timeout_budget(deadline, total_budget)):
+                kb = await self._require_kb(kb_id)
+        except TimeoutError as error:
+            raise AppError(
+                AppErrorCode.qa_timeout,
+                "检索请求超时，请稍后重试。",
+                status_code=504,
+                details={"timeout_seconds": total_budget},
+            ) from error
+        if kb.active_vector_generation_id is None:
+            raise AppError(AppErrorCode.index_not_ready, "知识库没有 Active Generation")
+        return await self._query(
+            kb,
+            kb.active_vector_generation_id,
+            question,
+            retrieval_mode=retrieval_mode,
+            top_k=top_k,
+            retrieve_only=True,
             deadline=deadline,
             request_started=request_started,
         )
@@ -231,7 +276,10 @@ class QueryApplicationService:
         disable_llm_cache: bool = False,
         enable_thinking: bool | None = None,
         retrieval_mode: str | None = None,
+        top_k: int | None = None,
         on_delta: Callable[[str], None] | None = None,
+        on_thinking: Callable[[str], None] | None = None,
+        retrieve_only: bool = False,
         deadline: float | None = None,
         request_started: float | None = None,
     ) -> GenerationQueryResult:
@@ -428,13 +476,15 @@ class QueryApplicationService:
             standalone_question,
             retrieval_query=retrieval_question,
             mode=retrieval_mode or settings.phase10b_query_mode,
-            top_k=settings.phase10b_top_k,
+            top_k=max(int(top_k or 0), int(settings.phase10b_top_k)),
             chunk_top_k=settings.phase10b_chunk_top_k,
             timeout_seconds=remaining_for_runtime,
             enable_thinking=enable_thinking,
             on_delta=on_delta,
+            on_thinking=on_thinking,
             query_intent=getattr(rewrite, "intent", None),
             rewrite_target_products=tuple(getattr(rewrite, "target_products", ()) or ()),
+            retrieve_only=retrieve_only,
         )
         try:
             async with asyncio.timeout(

@@ -65,7 +65,7 @@ def _validate_password_policy(password: str, confirm_password: str | None) -> No
     ):
         raise AppError(
             AppErrorCode.admin_password_policy,
-            f"密码长度需为 {ADMIN_PASSWORD_MIN_LENGTH}～{ADMIN_PASSWORD_MAX_LENGTH} 位非空字符。",
+            f"密码长度需为 {ADMIN_PASSWORD_MIN_LENGTH}-{ADMIN_PASSWORD_MAX_LENGTH} 位非空字符。",
             status_code=422,
         )
     if confirm_password is not None and password != confirm_password:
@@ -191,10 +191,10 @@ async def change_admin_password(
 
     cred = await session.get(AdminCredential, _CREDENTIAL_ID)
     if cred is not None:
-        if actor.credential_type == "password_session":
-            if not payload.current_password or not verify_admin_password(
-                payload.current_password, cred.password_hash
-            ):
+        if actor.credential_type == "password_session" and (
+            not payload.current_password
+            or not verify_admin_password(payload.current_password, cred.password_hash)
+        ):
                 raise AppError(
                     AppErrorCode.admin_password_invalid,
                     "当前管理员密码错误，请重新输入。",

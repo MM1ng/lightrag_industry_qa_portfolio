@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
-
 from industrial_rag.api import create_app
 from industrial_rag.config import Settings
 from industrial_rag.db.session import reset_for_testing

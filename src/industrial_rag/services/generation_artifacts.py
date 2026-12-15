@@ -11,12 +11,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePath
-import re
 from typing import Any
 
 from industrial_rag.evidence_policy import (
@@ -429,7 +429,7 @@ class GenerationArtifactResolver:
         self._registries: dict[tuple[str, str, str, str], ChunkRegistry] = {}
         self._entries: dict[
             tuple[str, str, str],
-            tuple[tuple[tuple[str, int, int], ...], GenerationManifest, ChunkRegistry, dict[str, str]],
+            tuple[tuple[tuple[str, int, int], ...], GenerationChunkManifest, ChunkRegistry, dict[str, str]],
         ] = {}
 
     def resolve_manifest_registry_and_summaries(
@@ -438,7 +438,7 @@ class GenerationArtifactResolver:
         *,
         expected_generation_id: str,
         expected_child_manifest_hash: str | None,
-    ) -> tuple[GenerationManifest, ChunkRegistry, dict[str, str]]:
+    ) -> tuple[GenerationChunkManifest, ChunkRegistry, dict[str, str]]:
         workspace_key = str(Path(workspace).resolve())
         stat_sig = _artifact_stat_signature(workspace)
         entry_key = (workspace_key, expected_generation_id, expected_child_manifest_hash or "")
@@ -482,7 +482,7 @@ class GenerationArtifactResolver:
         *,
         expected_generation_id: str,
         expected_child_manifest_hash: str | None,
-    ) -> tuple[GenerationManifest, ChunkRegistry]:
+    ) -> tuple[GenerationChunkManifest, ChunkRegistry]:
         manifest, registry, _summaries = self.resolve_manifest_registry_and_summaries(
             workspace,
             expected_generation_id=expected_generation_id,

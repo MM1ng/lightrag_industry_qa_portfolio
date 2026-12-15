@@ -12,6 +12,12 @@
       "sha256": "eb807329f6379fdd4b74f9e61458e594f5933743240a80b6138650bc0c4f44a5",
       "approved_by": "xfusion-live-uat-verified-2026-12-04",
       "approved_at": "2026-12-04T10:35:00+08:00"
+    },
+    {
+      "suite_id": "xfusion-extended-24-mineru-v1",
+      "sha256": "53f93ba24b1d8faf1f03b7642043484ad1b04fe6dfd5d7c8d773cf6dea54b481",
+      "approved_by": "xfusion-extended-24-verified-2026-12-08",
+      "approved_at": "2026-12-08T14:15:00+08:00"
     }
   ]
 }
