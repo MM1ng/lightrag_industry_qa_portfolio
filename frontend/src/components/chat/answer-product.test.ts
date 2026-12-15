@@ -67,4 +67,25 @@ describe('AnswerMessage product improvements', () => {
     const wrapper = mount(AnswerMessage, { props: { message: message({ answer: '支持 4 个双宽 GPU。[1]', citations }) } })
     expect(wrapper.find('.next-steps').exists()).toBe(false)
   })
+
+  it('renders suggested closest manuals on refusal and emits selectSuggestedSource on click', async () => {
+    const wrapper = mount(AnswerMessage, {
+      props: {
+        message: message({
+          status: 'insufficient_evidence',
+          answer: '手册中未检索到充分依据，无法可靠回答该问题。',
+          suggested_sources: [
+            { document_name: 'FusionServer G8600 V7.pdf', document_id: 'doc-g', page: 4, excerpt: '最大整机配置与电源说明。' },
+            { document_name: 'FusionServer 2288H V7.pdf', document_id: 'doc-2', page: 3, excerpt: '可选 3000W 电源。' },
+          ],
+        }),
+      },
+    })
+    const cards = wrapper.findAll('.suggested-card')
+    expect(cards).toHaveLength(2)
+    expect(cards[0].text()).toContain('FusionServer G8600 V7.pdf')
+    expect(cards[0].text()).toContain('p.4')
+    await cards[1].trigger('click')
+    expect(wrapper.emitted('selectSuggestedSource')).toEqual([[1]])
+  })
 })

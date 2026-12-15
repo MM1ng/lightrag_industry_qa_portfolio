@@ -91,6 +91,14 @@ export interface DocumentSource {
   unavailable_reason?: string | null
 }
 
+export interface SuggestedSource {
+  document_name: string
+  document_id?: string | null
+  page: number
+  generation_id?: string | null
+  excerpt?: string
+}
+
 export interface QueryResult {
   request_id: string
   status: ApiStatus
@@ -102,6 +110,7 @@ export interface QueryResult {
   latency_ms: number
   thinking_content?: string | null
   thinking_ms?: number | null
+  suggested_sources?: SuggestedSource[]
 }
 
 export interface KnowledgeBase {

@@ -12,6 +12,7 @@ const { t } = useI18n()
 const props = defineProps<{ message: AssistantMessage | PendingAnswer }>()
 const emit = defineEmits<{
   selectCitation: [citationId: string]
+  selectSuggestedSource: [index: number]
   retry: [question: string]
   feedback: [payload: { type: 'helpful' | 'unhelpful'; reason?: string; comment?: string }]
   retryWith: [payload: { question: string; mode?: RetrievalMode; thinking?: boolean }]
@@ -103,6 +104,7 @@ const showNextSteps = computed(() => {
   const status = result.value?.status
   return Boolean(finalized.value && !finalized.value.stopped && (status === 'insufficient_evidence' || status === 'partial_answer'))
 })
+const suggestedSources = computed(() => result.value?.suggested_sources ?? [])
 
 function toggleThinking() {
   thinkingUserExpanded.value = !thinkingExpanded.value
@@ -343,8 +345,27 @@ function handleBodyClick(event: MouseEvent) {
       </div>
 
       <div v-if="showNextSteps" class="next-steps">
+        <div v-if="suggestedSources.length" class="suggested-sources">
+          <span class="section-label mono">{{ t('answer.suggestedSourcesTitle') }}</span>
+          <div class="suggested-list">
+            <button
+              v-for="(item, index) in suggestedSources"
+              :key="`${item.document_name}-${item.page}-${index}`"
+              type="button"
+              class="suggested-card"
+              @click="emit('selectSuggestedSource', index)"
+            >
+              <div class="suggested-card-head">
+                <strong class="suggested-doc">{{ item.document_name }}</strong>
+                <span class="suggested-page mono">p.{{ item.page }}</span>
+                <span class="suggested-inspect">{{ t('answer.suggestedInspect') }} ↗</span>
+              </div>
+              <p v-if="item.excerpt" class="suggested-excerpt">{{ item.excerpt }}</p>
+            </button>
+          </div>
+        </div>
         <span class="section-label mono">{{ t('answer.nextTitle') }}</span>
-        <p v-if="!result.citations.length" class="next-hint">{{ t('answer.nextHint') }}</p>
+        <p v-if="!result.citations.length && !suggestedSources.length" class="next-hint">{{ t('answer.nextHint') }}</p>
         <div class="next-actions">
           <button type="button" class="next-action" @click="emit('retryWith', { question: finalized.question, mode: 'global' })">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></svg>
@@ -827,6 +848,82 @@ function handleBodyClick(event: MouseEvent) {
   border-color: var(--color-line-hover);
   background: var(--color-surface-muted);
   color: var(--color-ink);
+}
+
+/* 拒答时返回的最接近候选手册（点击可在右侧分屏查看原页） */
+.suggested-sources {
+  margin-bottom: 12px;
+}
+
+.suggested-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.suggested-card {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-subtle);
+  color: var(--color-ink-secondary);
+  text-align: left;
+  transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.suggested-card:hover {
+  border-color: var(--color-brand-border);
+  background: var(--color-surface-muted);
+  color: var(--color-ink);
+}
+
+.suggested-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.suggested-doc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--color-ink);
+}
+
+.suggested-page {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--color-line);
+  border-radius: 4px;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  font-size: 11px;
+}
+
+.suggested-inspect {
+  flex: none;
+  color: var(--color-brand);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.suggested-excerpt {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .claims,

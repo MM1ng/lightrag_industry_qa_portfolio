@@ -124,18 +124,76 @@ class ProviderAnswerPoint(BaseModel):
     source_ids: list[StrictStr]
 
 
+class ProviderComparisonCell(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: StrictStr = Field(min_length=1)
+    source_ids: list[StrictStr] = Field(default_factory=list)
+
+
+class ProviderComparisonRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dimension: StrictStr = Field(min_length=1)
+    cells: list[ProviderComparisonCell]
+
+
+class ProviderComparisonTable(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    columns: list[StrictStr]
+    rows: list[ProviderComparisonRow]
+
+
 class ProviderStructuredOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     status: StructuredStatus | None = None
     answer_points: list[ProviderAnswerPoint]
     unresolved_requirement_ids: list[StrictStr] = Field(default_factory=list)
+    comparison_table: ProviderComparisonTable | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class StructuredCitationPoint:
     text: str
     source_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class StructuredComparisonCell:
+    text: str
+    source_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class StructuredComparisonRow:
+    dimension: str
+    cells: tuple[StructuredComparisonCell, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class StructuredComparisonTable:
+    columns: tuple[str, ...]
+    rows: tuple[StructuredComparisonRow, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RenderedComparisonCell:
+    text: str
+    evidence_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RenderedComparisonRow:
+    dimension: str
+    cells: tuple[RenderedComparisonCell, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RenderedComparisonTable:
+    columns: tuple[str, ...]
+    rows: tuple[RenderedComparisonRow, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,6 +207,7 @@ class StructuredCitationDecision:
     raw_response_sha256: str = ""
     parsed_output_sha256: str | None = None
     rejected_conditions: int = 0
+    comparison_table: StructuredComparisonTable | None = None
 
 
 def render_public_citation_numbers(
@@ -399,6 +458,66 @@ def _verified_limit_and_measurement(
     return next(iter(candidates.values())) if len(candidates) == 1 else None
 
 
+def _validate_comparison_table(
+    table: ProviderComparisonTable,
+    registry: SourceRegistry,
+    generation_id: str,
+    max_source_ids_per_point: int,
+) -> StructuredComparisonTable | None:
+    """对对比表的每个单元格逐一做来源身份和条件约束校验，无有效依据降级为"—"。"""
+    columns = tuple(col.strip() for col in table.columns if col.strip())
+    if len(columns) < 3 or not table.rows:
+        return None
+    expected_cells = len(columns) - 1
+    validated_rows: list[StructuredComparisonRow] = []
+    for row in table.rows:
+        dimension = re.sub(r"\s+", " ", strip_provenance_metadata(row.dimension)).strip()
+        if not dimension:
+            continue
+        cells_in = list(row.cells[:expected_cells])
+        while len(cells_in) < expected_cells:
+            cells_in.append(ProviderComparisonCell(text="—", source_ids=[]))
+        validated_cells: list[StructuredComparisonCell] = []
+        has_supported_cell = False
+        for cell in cells_in:
+            clean_text = re.sub(r"\s+", " ", strip_provenance_metadata(cell.text)).strip()
+            sids = tuple(cell.source_ids)
+            if (
+                not clean_text
+                or clean_text in {"—", "-", "N/A", "无"}
+                or is_provenance_only_fragment(clean_text)
+                or not sids
+                or len(sids) > max_source_ids_per_point
+                or len(set(sids)) != len(sids)
+            ):
+                validated_cells.append(StructuredComparisonCell("—", ()))
+                continue
+            source_texts: list[str] = []
+            valid_sources = True
+            for source_id in sids:
+                source = registry.resolve(source_id)
+                if (
+                    source is None
+                    or source.generation_id != generation_id
+                    or not source.is_child
+                    or not source.citation_id
+                    or not source.text.strip()
+                ):
+                    valid_sources = False
+                    break
+                source_texts.append(source.text)
+            if not valid_sources or not condition_links_supported(clean_text, tuple(source_texts)):
+                validated_cells.append(StructuredComparisonCell("—", ()))
+                continue
+            has_supported_cell = True
+            validated_cells.append(StructuredComparisonCell(clean_text, sids))
+        if has_supported_cell:
+            validated_rows.append(StructuredComparisonRow(dimension, tuple(validated_cells)))
+    if not validated_rows:
+        return None
+    return StructuredComparisonTable(columns=columns, rows=tuple(validated_rows))
+
+
 def validate_structured_citation_output(
     payload: str,
     registry: SourceRegistry,
@@ -479,6 +598,16 @@ def validate_structured_citation_output(
         status = "partial_answer"
     else:
         status = "success"
+    comparison_table = (
+        _validate_comparison_table(
+            parsed.comparison_table,
+            registry,
+            generation_id,
+            max_source_ids_per_point,
+        )
+        if parsed.comparison_table is not None and retained
+        else None
+    )
     return StructuredCitationDecision(
         valid=True,
         status=status,
@@ -487,4 +616,5 @@ def validate_structured_citation_output(
         raw_response_sha256=raw_sha,
         parsed_output_sha256=parsed_sha,
         rejected_conditions=rejected_conditions,
+        comparison_table=comparison_table,
     )

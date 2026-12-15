@@ -103,7 +103,12 @@ onUnmounted(() => {
   window.removeEventListener('resize', updateViewport)
   stopResize()
 })
-watch([pending, () => session.messages.length], () => {
+watch([pending, () => session.messages.length], ([, len]) => {
+  if (len === 0) {
+    selectedCitationId.value = null
+    selectedAssistantId.value = null
+    selectedSuggestedMode.value = false
+  }
   if (following.value) scrollToLatest()
 }, { flush: 'post' })
 
@@ -113,7 +118,24 @@ const activeDocCount = computed(() => {
   const kb = session.knowledgeBases.find((item) => item.id === session.activeKnowledgeBaseId)
   return kb ? (kb.active_document_count ?? kb.document_count) : 0
 })
-const selectedEvidence = computed(() => session.messages.find((message): message is AssistantMessage => message.role === 'assistant' && message.id === selectedAssistantId.value)?.result.evidence ?? [])
+const selectedSuggestedMode = ref(false)
+const selectedEvidence = computed(() => {
+  const target = session.messages.find((message): message is AssistantMessage => message.role === 'assistant' && message.id === selectedAssistantId.value)
+  if (!target) return []
+  if (selectedSuggestedMode.value) {
+    return (target.result.suggested_sources ?? []).map((item, index) => ({
+      evidence_id: `SUG_${index + 1}`,
+      citation_id: `suggest_${index + 1}`,
+      document_name: item.document_name,
+      document_id: item.document_id ?? null,
+      page: item.page,
+      generation_id: item.generation_id ?? null,
+      excerpt: item.excerpt ?? '',
+      relevance_label: t('answer.suggestedSourceBadge'),
+    }))
+  }
+  return target.result.evidence ?? []
+})
 const readinessMessage = computed(() => {
   if (session.apiReachability === 'unavailable') return t('chat.readinessUnavailable')
   if (session.knowledgeBaseListState === 'loading') return t('chat.readinessLoading')
@@ -206,7 +228,17 @@ async function toggleSpeech() {
     : speech.notice.value
 }
 
-function selectCitation(messageId: string, citationId: string) { selectedAssistantId.value = messageId; selectedCitationId.value = citationId }
+function selectCitation(messageId: string, citationId: string) {
+  selectedSuggestedMode.value = false
+  selectedAssistantId.value = messageId
+  selectedCitationId.value = citationId
+}
+
+function selectSuggestedSource(messageId: string, index: number) {
+  selectedSuggestedMode.value = true
+  selectedAssistantId.value = messageId
+  selectedCitationId.value = `suggest_${index + 1}`
+}
 function handleFeedback(messageId: string, payload: { type: 'helpful' | 'unhelpful'; reason?: string; comment?: string }) {
   const message = session.messages.find((item): item is AssistantMessage => item.id === messageId && item.role === 'assistant')
   if (!message || !message.result.request_id || message.feedbackSubmitted) return
@@ -258,6 +290,7 @@ function handleFeedback(messageId: string, payload: { type: 'helpful' | 'unhelpf
             :messages="session.messages"
             :pending="pending"
             @select-citation="selectCitation"
+            @select-suggested-source="selectSuggestedSource"
             @retry="submitQuestion"
             @feedback="handleFeedback"
             @retry-with="retryWith"

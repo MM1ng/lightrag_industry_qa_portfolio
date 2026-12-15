@@ -514,6 +514,15 @@ export class ApiClient {
 export const apiClient = new ApiClient(import.meta.env.VITE_API_BASE_URL ?? '')
 
 function projectPublicQueryResult(result: QueryResult): QueryResult {
+  const suggested_sources = Array.isArray(result.suggested_sources)
+    ? result.suggested_sources.map(({ document_name, document_id, page, generation_id, excerpt }) => ({
+        document_name,
+        document_id,
+        page,
+        generation_id,
+        excerpt: excerpt ?? '',
+      }))
+    : undefined
   return {
     request_id: result.request_id,
     status: result.status,
@@ -525,5 +534,6 @@ function projectPublicQueryResult(result: QueryResult): QueryResult {
     latency_ms: result.latency_ms,
     ...(result.thinking_content !== undefined ? { thinking_content: result.thinking_content } : {}),
     ...(result.thinking_ms !== undefined ? { thinking_ms: result.thinking_ms } : {}),
+    ...(suggested_sources && suggested_sources.length ? { suggested_sources } : {}),
   }
 }

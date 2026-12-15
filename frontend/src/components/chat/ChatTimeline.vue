@@ -9,6 +9,7 @@ const props = defineProps<{ messages: ChatMessage[]; pending?: PendingAnswer | n
 const rows = computed(() => (props.pending ? [...props.messages, props.pending] : props.messages))
 const emit = defineEmits<{
   selectCitation: [messageId: string, citationId: string]
+  selectSuggestedSource: [messageId: string, index: number]
   retry: [question: string]
   feedback: [messageId: string, payload: { type: 'helpful' | 'unhelpful'; reason?: string; comment?: string }]
   retryWith: [payload: { question: string; mode?: RetrievalMode; thinking?: boolean }]
@@ -41,6 +42,7 @@ const emit = defineEmits<{
           <AnswerMessage
             :message="message"
             @select-citation="emit('selectCitation', message.id, $event)"
+            @select-suggested-source="emit('selectSuggestedSource', message.id, $event)"
             @retry="emit('retry', $event)"
             @feedback="emit('feedback', message.id, $event)"
             @retry-with="emit('retryWith', $event)"

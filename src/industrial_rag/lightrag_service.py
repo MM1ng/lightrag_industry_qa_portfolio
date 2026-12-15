@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import logging
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -81,6 +82,9 @@ from industrial_rag.services.reranker_runtime import (
 from industrial_rag.services.retrieval_fusion import HybridRetriever
 from industrial_rag.services.rrf_fusion import FusedCandidate
 from industrial_rag.structured_citation_output import (
+    RenderedComparisonCell,
+    RenderedComparisonRow,
+    RenderedComparisonTable,
     RequirementRegistry,
     SourceRegistry,
     StructuredCitationDecision,
@@ -147,6 +151,7 @@ class QueryResult:
     thinking_content: str | None = None
     thinking_ms: int | None = None
     retrieved_records: tuple[dict[str, Any], ...] = ()
+    comparison_table: RenderedComparisonTable | None = None
 
 
 class LightRAGBackend(Protocol):
@@ -961,11 +966,23 @@ def _unsupported_assertion_audit(
     return tuple(audit)
 
 
+_COMPARISON_QUESTION_RE = re.compile(
+    r"对比|比较|区别|差异|不同|对照|优缺点|相比|\bvs\.?\b|\bversus\b|\bcompare\b|\bdifference\b|\bdiffer\b",
+    re.IGNORECASE,
+)
+
+
+def _is_comparison_question(question: str) -> bool:
+    """判断用户问题是否为多型号或多方案对比类问题。"""
+    return bool(_COMPARISON_QUESTION_RE.search(question or ""))
+
+
 def _structured_citation_system_prompt(
     registry: SourceRegistry,
     requirements: RequirementRegistry,
     *,
     catalog_mode: bool = False,
+    comparison_mode: bool = False,
 ) -> str:
     """Build the exact child-only provider context for structured citations."""
 
@@ -1017,6 +1034,16 @@ def _structured_citation_system_prompt(
             "当前为跨文档产品盘点/列举类问题：请根据多份 Source 中实际出现的产品名称、型号与定位，按类别或型号逐项归纳作答，并明确说明基于当前知识库已收录文档整理；每条答案点绑定对应的全部相关 Source ID，不要因为单条 Source 未汇总全部产品而拒答。"
             "若问题询问'有几个/有几款/有多少种'，不得因原文未给出公司官方总数而输出空 answer_points 或拒答；必须明确说明'根据当前知识库已收录文档，共涉及以下几款产品或方案'，并逐项列出具体产品型号与说明、绑定对应 Source ID。\n"
             if catalog_mode
+            else ""
+        )
+        + (
+            "当前为多型号/多方案对比类问题：请在输出 JSON 中同时补充可选字段 comparison_table，以便前端渲染直观的对比表格：\n"
+            "\"comparison_table\":{\"columns\":[\"对比维度\",\"对象A\",\"对象B\"],\"rows\":[{\"dimension\":\"维度名称\",\"cells\":[{\"text\":\"对象A精确参数或定位\",\"source_ids\":[\"S1\"]},{\"text\":\"对象B精确参数或定位\",\"source_ids\":[\"S2\"]}]}]}\n"
+            "对比表强制规则：(1) 第 1 列为对比维度名称，其余各列分别对应一个待对比产品/方案；"
+            "(2) 每个单元格只写对应产品在 Source 中核实的事实与原单位，并严格绑定该产品的 source_ids，严禁跨型号混用参数；"
+            "(3) 若某产品在 Source 中未提及该维度，对应单元格必须写 \"—\" 且 source_ids 设为 []；"
+            "(4) answer_points 仍需保留 1-2 条核心对比摘要（同样绑定 source_ids），避免逐行重复表格内容。\n"
+            if comparison_mode and not catalog_mode
             else ""
         )
         + "输出格式：{\"status\":\"success|partial_answer|insufficient_evidence\",\"answer_points\":[{\"text\":\"...\",\"source_ids\":[\"S1\"]}],\"unresolved_requirement_ids\":[\"R1\"]}\n"
@@ -1922,6 +1949,7 @@ class LightRAGService:
         is_catalog = bool(
             scoped is not None and scoped.overview_kind in ("catalog_overview", "catalog_topic")
         )
+        is_comparison = (not is_catalog) and _is_comparison_question(normalized_question)
         scope_requirements = (
             ()
             if is_catalog
@@ -2121,10 +2149,14 @@ class LightRAGService:
             generate_kwargs["enable_thinking"] = enable_thinking
         structured_decision: StructuredCitationDecision | None = None
         structured_forced_status: Literal["insufficient_evidence"] | None = None
+        rendered_comparison_table: RenderedComparisonTable | None = None
         backend_generate_call_count = 1
         if structured_enabled:
             system_prompt = _structured_citation_system_prompt(
-                source_registry, requirement_registry, catalog_mode=is_catalog
+                source_registry,
+                requirement_registry,
+                catalog_mode=is_catalog,
+                comparison_mode=is_comparison,
             )
             answer = (
                 await self._backend.generate(
@@ -2260,6 +2292,27 @@ class LightRAGService:
                     answer_points=tuple(rendered_points),
                     status=structured_decision.status,
                 )
+                if structured_decision.comparison_table is not None:
+                    rendered_comparison_table = RenderedComparisonTable(
+                        columns=structured_decision.comparison_table.columns,
+                        rows=tuple(
+                            RenderedComparisonRow(
+                                dimension=row.dimension,
+                                cells=tuple(
+                                    RenderedComparisonCell(
+                                        text=cell.text,
+                                        evidence_ids=tuple(
+                                            resolved.evidence_id
+                                            for sid in cell.source_ids
+                                            if (resolved := source_registry.resolve(sid)) is not None
+                                        ),
+                                    )
+                                    for cell in row.cells
+                                ),
+                            )
+                            for row in structured_decision.comparison_table.rows
+                        ),
+                    )
         elif (
             structured_decision is not None
             and structured_decision.fallback_mode == "fallback_to_j0_postprocessing"
@@ -2517,6 +2570,13 @@ class LightRAGService:
                       if entry.requirement_id in trace.unresolved_requirement_ids}
         covered = {evidence_id for point in grounded.answer_points if point.support_status == "supported"
                    for evidence_id in point.evidence_ids} if grounded else set()
+        if rendered_comparison_table is not None:
+            covered.update(
+                evidence_id
+                for row in rendered_comparison_table.rows
+                for cell in row.cells
+                for evidence_id in cell.evidence_ids
+            )
         answered_manuals: set[str] = set()
         scope_name_by_label: dict[str, str] = {}
         if scoped and not is_catalog:
@@ -2557,4 +2617,5 @@ class LightRAGService:
             unresolved_requirements=tuple(display_unresolved),
             thinking_content=thinking_content,
             thinking_ms=thinking_ms,
+            comparison_table=rendered_comparison_table,
         )

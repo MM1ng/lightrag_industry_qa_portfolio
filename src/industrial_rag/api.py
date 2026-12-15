@@ -180,6 +180,14 @@ class EvidenceResponse(BaseModel):
     relevance_label: str = "核心依据"
 
 
+class SuggestedSourceResponse(BaseModel):
+    document_name: str
+    document_id: str | None = None
+    page: int
+    generation_id: str | None = None
+    excerpt: str = Field(default="", max_length=240)
+
+
 class QueryResponse(BaseModel):
     request_id: str
     trace_id: str = ""
@@ -195,6 +203,7 @@ class QueryResponse(BaseModel):
     evidence: list[EvidenceResponse] = []
     thinking_content: str | None = None
     thinking_ms: int | None = None
+    suggested_sources: list[SuggestedSourceResponse] = []
 
 
 class PublicError(BaseModel):
@@ -571,10 +580,40 @@ def _project_kb_answer(
         explanation = INSUFFICIENT_EVIDENCE_MESSAGE
         if result.unresolved_requirements:
             explanation += "当前无法确认：" + "、".join(result.unresolved_requirements) + "。"
-        return QueryResponse(**base, status="insufficient_evidence", answer=explanation,
-                             claims=[], citations=[])
+        suggested_sources = _suggested_sources_for_refusal(
+            result,
+            citation_document_ids=citation_document_ids,
+            generation_id=generation_id,
+            limit=3,
+        )
+        return QueryResponse(
+            **base,
+            status="insufficient_evidence",
+            answer=explanation,
+            claims=[],
+            citations=[],
+            suggested_sources=suggested_sources,
+        )
+
+    # 若存在已通过逐格证据校验的对比表，将表格单元格引用的 evidence_id 一并纳入 citations
+    table = getattr(result, "comparison_table", None)
+    if table is not None:
+        raw_by_evidence = {item.evidence_id: item for item in raw if item.evidence_id}
+        existing_cids = {item.citation_id for item in citations}
+        table_ev_ids = [
+            ev_id
+            for row in table.rows
+            for cell in row.cells
+            for ev_id in cell.evidence_ids
+        ]
+        for ev_id in table_ev_ids:
+            candidate = raw_by_evidence.get(ev_id)
+            if candidate is not None and candidate.citation_id not in existing_cids:
+                citations.append(candidate)
+                existing_cids.add(candidate.citation_id)
 
     numbers = {citation.citation_id: index for index, citation in enumerate(citations, 1)}
+    by_evidence_cid = {item.evidence_id: item.citation_id for item in citations if item.evidence_id}
     claims = [
         claim.model_copy(update={
             "text": re.sub(r"\[\d+\]", "", claim.text).strip()
@@ -593,11 +632,129 @@ def _project_kb_answer(
             if result.unresolved_requirements
             else "当前手册证据仅支持以下结论，其余内容尚未核实。"
         )
+    table_markdown = (
+        _render_comparison_table_markdown(table, by_evidence_cid=by_evidence_cid, numbers=numbers)
+        if table is not None
+        else ""
+    )
+    claims_text = "\n".join(claim.text for claim in claims)
+    answer_text = f"{table_markdown}\n\n{claims_text}".strip() if table_markdown else claims_text
     return QueryResponse(
-        **base, status=status, answer="\n".join(claim.text for claim in claims),
+        **base, status=status, answer=answer_text,
         claims=claims, citations=citations, partial_reason=partial_reason,
         evidence=_evidence_for_result(result, citations, generation_id=generation_id),
     )
+
+
+def _public_excerpt(value: object, *, max_len: int = 600) -> str:
+    """清洗内部溯源标签，仅返回可公开展示的原文摘录。"""
+    lines: list[str] = []
+    for raw_line in str(value or "").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("[来源") or line.startswith("[parent_chunk_id"):
+            continue
+        line = strip_provenance_metadata(line)
+        if line and not is_provenance_only_fragment(line):
+            lines.append(line)
+    return " ".join(lines)[:max_len]
+
+
+def _render_comparison_table_markdown(
+    table: Any,
+    *,
+    by_evidence_cid: Mapping[str, str],
+    numbers: Mapping[str, int],
+) -> str:
+    """将已校验的对比表确定性渲染为带 [n] 引用的 Markdown 表格。"""
+    columns = [str(col).replace("|", "/").strip() for col in getattr(table, "columns", ())]
+    rows = getattr(table, "rows", ())
+    if len(columns) < 3 or not rows:
+        return ""
+    lines = [
+        "| " + " | ".join(columns) + " |",
+        "| " + " | ".join("---" for _ in columns) + " |",
+    ]
+    for row in rows:
+        dim = re.sub(r"\s+", " ", str(getattr(row, "dimension", "")).replace("|", "/")).strip()
+        rendered_cells: list[str] = [dim or "—"]
+        for cell in getattr(row, "cells", ()):
+            raw_text = re.sub(r"\[\d+\]", "", str(getattr(cell, "text", ""))).replace("|", "/")
+            clean = re.sub(r"\s+", " ", raw_text).strip()
+            cell_nums: list[int] = []
+            for ev_id in getattr(cell, "evidence_ids", ()):
+                cid = by_evidence_cid.get(ev_id)
+                if cid and cid in numbers and numbers[cid] not in cell_nums:
+                    cell_nums.append(numbers[cid])
+            if not clean or clean == "—" or not cell_nums:
+                rendered_cells.append("—")
+            else:
+                rendered_cells.append(clean + "".join(f"[{n}]" for n in cell_nums))
+        lines.append("| " + " | ".join(rendered_cells) + " |")
+    return "\n".join(lines)
+
+
+def _suggested_sources_for_refusal(
+    result: QueryResult,
+    *,
+    citation_document_ids: Mapping[str, str],
+    generation_id: str,
+    limit: int = 3,
+) -> list[SuggestedSourceResponse]:
+    """拒答时从检索追踪与元数据中抽取最接近的候选手册（优先覆盖不同文档，不泄露内部 ID）。"""
+    candidates: list[tuple[str, int, str]] = []
+    trace = result.retrieval_trace
+    if trace is not None:
+        for item in (*getattr(trace, "reranked_results", ()), *getattr(trace, "initial_results", ())):
+            doc_name = str(getattr(item, "document_name", "") or "").strip()
+            page = int(getattr(item, "page_number", 0) or 0)
+            excerpt = _public_excerpt(getattr(item, "content_excerpt", ""), max_len=180)
+            if doc_name and page >= 1:
+                candidates.append((doc_name, page, excerpt))
+    for item in getattr(result, "retrieval_meta", ()) or ():
+        if len(item) < 2:
+            continue
+        doc_name = str(item[0] or "").strip()
+        try:
+            page = int(item[1] or 0)
+        except (TypeError, ValueError):
+            page = 0
+        if doc_name and page >= 1:
+            candidates.append((doc_name, page, ""))
+
+    valid = [
+        (doc_name, page, excerpt)
+        for doc_name, page, excerpt in candidates
+        if doc_name in citation_document_ids
+    ]
+    chosen: list[tuple[str, int, str]] = []
+    seen_docs: set[str] = set()
+    seen_pairs: set[tuple[str, int]] = set()
+    for doc_name, page, excerpt in valid:
+        if doc_name in seen_docs:
+            continue
+        seen_docs.add(doc_name)
+        seen_pairs.add((doc_name, page))
+        chosen.append((doc_name, page, excerpt))
+        if len(chosen) >= limit:
+            break
+    if len(chosen) < limit:
+        for doc_name, page, excerpt in valid:
+            if (doc_name, page) in seen_pairs:
+                continue
+            seen_pairs.add((doc_name, page))
+            chosen.append((doc_name, page, excerpt))
+            if len(chosen) >= limit:
+                break
+    return [
+        SuggestedSourceResponse(
+            document_name=doc_name,
+            document_id=citation_document_ids.get(doc_name),
+            page=page,
+            generation_id=generation_id,
+            excerpt=excerpt,
+        )
+        for doc_name, page, excerpt in chosen
+    ]
 
 
 def _evidence_for_result(
@@ -606,22 +763,11 @@ def _evidence_for_result(
     *,
     generation_id: str | None,
 ) -> list[EvidenceResponse]:
-    def public_excerpt(value: object) -> str:
-        lines: list[str] = []
-        for raw_line in str(value or "").splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("[来源") or line.startswith("[parent_chunk_id"):
-                continue
-            line = strip_provenance_metadata(line)
-            if line and not is_provenance_only_fragment(line):
-                lines.append(line)
-        return " ".join(lines)[:600]
-
     trace = result.retrieval_trace
     excerpt_by_identity: dict[tuple[str, int, str], str] = {}
     if trace is not None:
         for item in (*getattr(trace, "initial_results", ()), *getattr(trace, "reranked_results", ())):
-            excerpt = public_excerpt(getattr(item, "content_excerpt", ""))
+            excerpt = _public_excerpt(getattr(item, "content_excerpt", ""))
             if excerpt:
                 excerpt_by_identity.setdefault(
                     (
