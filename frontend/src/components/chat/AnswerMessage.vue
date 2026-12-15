@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { PendingAnswer } from '../../composables/useChatAnswerStream'
 import type { AssistantMessage } from '../../app/stores/session'
+import type { RetrievalMode } from '../../types/api'
 import { useI18n } from '../../i18n'
 import FeedbackActions from './FeedbackActions.vue'
 import CitationTag from './CitationTag.vue'
@@ -13,7 +14,12 @@ const emit = defineEmits<{
   selectCitation: [citationId: string]
   retry: [question: string]
   feedback: [payload: { type: 'helpful' | 'unhelpful'; reason?: string; comment?: string }]
+  retryWith: [payload: { question: string; mode?: RetrievalMode; thinking?: boolean }]
+  editQuestion: [question: string]
 }>()
+
+const thinkingUserExpanded = ref<boolean | null>(null)
+const thinkingBodyRef = ref<HTMLElement | null>(null)
 
 /**
  * Structured answers are assembled from the same `answer_points` that become
@@ -34,6 +40,89 @@ const finalized = computed(() => (props.message.role === 'assistant' ? props.mes
 const preview = computed(() => (props.message.role === 'pending' ? props.message : null))
 const result = computed(() => finalized.value?.result)
 const answerText = computed(() => preview.value?.text ?? result.value?.answer ?? '')
+const thinkingText = computed(() => (preview.value?.thinkingText || result.value?.thinking_content || '').trim())
+const isThinkingLive = computed(() => preview.value?.stage === 'thinking')
+const thinkingSeconds = computed(() => {
+  const ms = preview.value?.thinkingDurationMs ?? result.value?.thinking_ms
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return null
+  return (ms / 1000).toFixed(1)
+})
+const thinkingLabel = computed(() => {
+  if (isThinkingLive.value) {
+    return thinkingSeconds.value
+      ? t('answer.thinkingActive', { seconds: thinkingSeconds.value })
+      : t('answer.thinking')
+  }
+  return thinkingSeconds.value
+    ? t('answer.thinkingDone', { seconds: thinkingSeconds.value })
+    : t('answer.thinkingDoneSimple')
+})
+const thinkingExpanded = computed(() => (
+  thinkingUserExpanded.value !== null ? thinkingUserExpanded.value : isThinkingLive.value
+))
+
+// 流式阶段的实时计时：仅在生成中每 100ms 刷新一次
+const now = ref(typeof performance !== 'undefined' ? performance.now() : 0)
+let ticker: ReturnType<typeof setInterval> | undefined
+watch(
+  () => Boolean(preview.value),
+  (live) => {
+    if (ticker) clearInterval(ticker)
+    ticker = live ? setInterval(() => { now.value = performance.now() }, 100) : undefined
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => { if (ticker) clearInterval(ticker) })
+
+interface ProgressStep { key: string; label: string; state: 'done' | 'active' | 'pending'; seconds: string | null }
+
+const progressSteps = computed<ProgressStep[]>(() => {
+  const current = preview.value
+  if (!current) return []
+  const marks = current.stageMarks ?? {}
+  const order: Array<'retrieving' | 'thinking' | 'generating'> = ['retrieving']
+  if (marks.thinking !== undefined || current.stage === 'thinking') order.push('thinking')
+  order.push('generating')
+  const labels = { retrieving: t('answer.stepRetrieve'), thinking: t('answer.stepThink'), generating: t('answer.stepGenerate') }
+  const activeIndex = order.indexOf(current.stage)
+  const steps: ProgressStep[] = order.map((key, index) => {
+    const start = marks[key]
+    const next = order.slice(index + 1).map((item) => marks[item]).find((value) => value !== undefined)
+    const end = index < activeIndex ? next : now.value
+    const state = index < activeIndex ? 'done' : index === activeIndex ? 'active' : 'pending'
+    const seconds = start !== undefined && end !== undefined && state !== 'pending'
+      ? (Math.max(0, end - start) / 1000).toFixed(1)
+      : null
+    return { key, label: labels[key], state, seconds }
+  })
+  steps.push({ key: 'verify', label: t('answer.stepVerify'), state: 'pending', seconds: null })
+  return steps
+})
+
+const showNextSteps = computed(() => {
+  const status = result.value?.status
+  return Boolean(finalized.value && !finalized.value.stopped && (status === 'insufficient_evidence' || status === 'partial_answer'))
+})
+
+function toggleThinking() {
+  thinkingUserExpanded.value = !thinkingExpanded.value
+}
+
+function renderThinkingHtml(raw: string) {
+  return raw
+    .split(/\r?\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => `<p>${escapeHtml(line)}</p>`)
+    .join('')
+}
+
+watch(thinkingText, async () => {
+  if (!isThinkingLive.value || !thinkingExpanded.value) return
+  await nextTick()
+  const el = thinkingBodyRef.value
+  if (el) el.scrollTop = el.scrollHeight
+})
 const normalizedAnswer = computed(() => normalizeSentence(result.value?.answer ?? ''))
 const uniqueClaims = computed(() => {
   const body = normalizedAnswer.value
@@ -89,10 +178,33 @@ function renderAnswerMarkdown(markdown: string, citationCount: number) {
       ? `<button type="button" class="inline-citation" data-cite-index="${index}">[${index}]</button>`
       : marker))
 
-  for (const raw of lines) {
-    const line = escapeHtml(raw.trim())
+  const splitRow = (row: string) => row.replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim())
+  const isSeparator = (row: string) => /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/.test(row)
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = escapeHtml(lines[index].trim())
     if (!line) {
       closeList()
+      continue
+    }
+    // 对比类回答常输出 Markdown 表格：表头行 + 分隔行 + 数据行
+    if (line.startsWith('|') && index + 1 < lines.length && isSeparator(lines[index + 1].trim())) {
+      closeList()
+      const header = splitRow(line)
+      const rows: string[][] = []
+      index += 2
+      while (index < lines.length && lines[index].trim().startsWith('|')) {
+        rows.push(splitRow(escapeHtml(lines[index].trim())))
+        index += 1
+      }
+      index -= 1
+      html += '<div class="answer-table-wrap"><table><thead><tr>'
+      html += header.map((cell) => `<th>${inline(cell)}</th>`).join('')
+      html += '</tr></thead><tbody>'
+      html += rows
+        .map((row) => `<tr>${header.map((_, col) => `<td>${inline(row[col] ?? '')}</td>`).join('')}</tr>`)
+        .join('')
+      html += '</tbody></table></div>'
       continue
     }
     const heading = line.match(/^(#{1,3})\s+(.+)$/)?.[2]
@@ -137,7 +249,13 @@ function handleBodyClick(event: MouseEvent) {
     <header class="card-header">
       <strong v-if="preview" class="answer-progress">
         <span class="progress-dot" aria-hidden="true" />
-        {{ preview.stage === 'retrieving' ? t('answer.retrieving') : t('answer.generating') }}
+        {{
+          preview.stage === 'retrieving'
+            ? t('answer.retrieving')
+            : preview.stage === 'thinking'
+              ? t('answer.thinking')
+              : t('answer.generating')
+        }}
       </strong>
       <strong v-else class="status-pill">
         <span class="status-dot" aria-hidden="true" />
@@ -145,6 +263,14 @@ function handleBodyClick(event: MouseEvent) {
       </strong>
       <span v-if="result?.latency_ms" class="answer-latency mono">{{ result.latency_ms }} ms</span>
     </header>
+
+    <ol v-if="progressSteps.length" class="answer-steps" aria-hidden="true">
+      <li v-for="step in progressSteps" :key="step.key" class="answer-step" :class="`answer-step--${step.state}`">
+        <span class="answer-step-mark" />
+        <span class="answer-step-label">{{ step.label }}</span>
+        <span v-if="step.seconds" class="answer-step-time mono">{{ step.seconds }}s</span>
+      </li>
+    </ol>
 
     <template v-if="result && finalized && !finalized.stopped">
       <div v-if="result.status === 'partial_answer' && result.partial_reason" class="state-note">
@@ -157,6 +283,26 @@ function handleBodyClick(event: MouseEvent) {
         {{ t('answer.safetyNote') }}
       </div>
     </template>
+
+    <section v-if="thinkingText" class="thinking-panel" :class="{ 'thinking-panel--live': isThinkingLive }">
+      <button
+        type="button"
+        class="thinking-toggle"
+        :aria-expanded="thinkingExpanded"
+        @click="toggleThinking"
+      >
+        <span class="thinking-icon" aria-hidden="true" />
+        <span class="thinking-label">{{ thinkingLabel }}</span>
+        <span class="thinking-chevron" :class="{ 'thinking-chevron--open': thinkingExpanded }" aria-hidden="true">▸</span>
+      </button>
+      <div
+        v-if="thinkingExpanded"
+        ref="thinkingBodyRef"
+        class="thinking-body"
+        :class="{ 'thinking-body--streaming': isThinkingLive }"
+        v-html="renderThinkingHtml(thinkingText)"
+      />
+    </section>
 
     <div
       v-if="answerText"
@@ -196,6 +342,25 @@ function handleBodyClick(event: MouseEvent) {
         </div>
       </div>
 
+      <div v-if="showNextSteps" class="next-steps">
+        <span class="section-label mono">{{ t('answer.nextTitle') }}</span>
+        <p v-if="!result.citations.length" class="next-hint">{{ t('answer.nextHint') }}</p>
+        <div class="next-actions">
+          <button type="button" class="next-action" @click="emit('retryWith', { question: finalized.question, mode: 'global' })">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></svg>
+            {{ t('answer.nextGlobal') }}
+          </button>
+          <button type="button" class="next-action" @click="emit('retryWith', { question: finalized.question, thinking: true })">
+            <span aria-hidden="true">✦</span>
+            {{ t('answer.nextThinking') }}
+          </button>
+          <button type="button" class="next-action" @click="emit('editQuestion', finalized.question)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
+            {{ t('answer.nextEdit') }}
+          </button>
+        </div>
+      </div>
+
       <div
         v-if="result.request_id || result.status === 'failed' || result.status === 'insufficient_evidence'"
         class="answer-footer"
@@ -222,25 +387,24 @@ function handleBodyClick(event: MouseEvent) {
 .answer-card {
   position: relative;
   overflow: hidden;
-  padding: 18px 20px;
-  border: 1px solid var(--color-line);
-  border-radius: 18px;
+  padding: 14px 16px 14px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-panel);
   background: var(--color-surface);
-  box-shadow: var(--shadow-panel);
+  box-shadow: var(--color-inner-highlight), var(--shadow-panel);
 }
 
 .answer-card--pending {
-  min-height: 72px;
-  border-color: var(--color-brand-border);
+  min-height: 68px;
 }
 
-/* 流式生成顶部电光紫流光条 */
+/* 流式生成顶部克制银白—靛蓝流光 */
 .answer-card--pending::before {
   content: '';
   position: absolute;
   inset: 0 0 auto 0;
-  height: 2px;
-  background: linear-gradient(90deg, transparent, var(--color-brand), var(--color-brand-2), transparent);
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--color-ink-secondary), var(--color-brand), transparent);
   background-size: 200% 100%;
   animation: stream-shimmer 1.8s linear infinite;
 }
@@ -254,7 +418,7 @@ function handleBodyClick(event: MouseEvent) {
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  padding-bottom: 12px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--color-line);
 }
 
@@ -263,37 +427,13 @@ function handleBodyClick(event: MouseEvent) {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 3px 11px;
-  border-radius: var(--radius-pill);
-  font-size: 12px;
-  font-weight: 600;
-  border: 1px solid var(--color-line);
+  padding: 2px 8px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 5px;
   background: var(--color-surface-subtle);
   color: var(--color-ink-secondary);
-}
-
-.answer-card--success .status-pill {
-  color: var(--color-success);
-  background: var(--color-success-soft);
-  border-color: var(--color-success-border);
-}
-
-.answer-card--warning .status-pill {
-  color: var(--color-amber);
-  background: var(--color-amber-soft);
-  border-color: var(--color-amber-border);
-}
-
-.answer-card--danger .status-pill {
-  color: var(--color-danger);
-  background: var(--color-danger-soft);
-  border-color: var(--color-danger-border);
-}
-
-.answer-progress {
-  color: var(--color-brand);
-  background: var(--color-brand-soft);
-  border-color: var(--color-brand-border);
+  font-size: 11.5px;
+  font-weight: 500;
 }
 
 .status-dot,
@@ -302,24 +442,45 @@ function handleBodyClick(event: MouseEvent) {
   height: 6px;
   flex: 0 0 6px;
   border-radius: 50%;
-  background: currentColor;
+  background: var(--color-muted);
+}
+
+.answer-card--success .status-dot {
+  background: var(--color-success);
+  box-shadow: 0 0 0 3px var(--color-success-soft);
+}
+
+.answer-card--warning .status-dot {
+  background: var(--color-amber);
+  box-shadow: 0 0 0 3px var(--color-amber-soft);
+}
+
+.answer-card--danger .status-pill {
+  color: var(--color-danger);
+  border-color: var(--color-danger-border);
+}
+
+.answer-card--danger .status-dot {
+  background: var(--color-danger);
+}
+
+.answer-progress {
+  color: var(--color-ink);
 }
 
 .progress-dot {
-  animation: answer-pulse 1.5s ease-in-out infinite;
+  background: var(--color-brand);
+  animation: answer-pulse 1.4s ease-in-out infinite;
 }
 
 .answer-latency {
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  background: var(--color-surface-subtle);
-  color: var(--color-muted);
+  color: var(--color-subtle);
   font-size: 11px;
 }
 
 .state-note {
   margin-top: 12px;
-  padding: 10px 13px;
+  padding: 9px 12px;
   border: 1px solid var(--color-amber-border);
   border-radius: var(--radius-control);
   color: var(--color-amber);
@@ -334,11 +495,94 @@ function handleBodyClick(event: MouseEvent) {
   background: var(--color-danger-soft);
 }
 
-.answer-body {
-  margin-top: 14px;
+/* Linear Activity 细竖线思考链 */
+.thinking-panel {
+  margin-top: 12px;
+}
+
+.thinking-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 8px 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.thinking-toggle:hover {
+  background: var(--color-rail-hover-bg);
   color: var(--color-ink);
-  font-size: 15px;
-  line-height: 1.85;
+}
+
+.thinking-panel--live .thinking-toggle {
+  color: var(--color-ink-secondary);
+}
+
+.thinking-icon {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-subtle);
+  flex: 0 0 6px;
+}
+
+.thinking-panel--live .thinking-icon {
+  background: var(--color-brand);
+  animation: answer-pulse 1.2s ease-in-out infinite;
+}
+
+.thinking-chevron {
+  display: inline-block;
+  font-size: 10px;
+  line-height: 1;
+  transition: transform 0.15s ease;
+}
+
+.thinking-chevron--open {
+  transform: rotate(90deg);
+}
+
+.thinking-body {
+  margin: 6px 0 0 8px;
+  padding: 4px 0 4px 14px;
+  border-left: 1px solid var(--color-line-strong);
+  max-height: 260px;
+  overflow-y: auto;
+  color: var(--color-muted);
+  font-size: 12.5px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+
+.thinking-body :deep(p) {
+  margin: 0 0 6px;
+}
+
+.thinking-body > :deep(:last-child) {
+  margin-bottom: 0;
+}
+
+.thinking-body--streaming :deep(p:last-child)::after {
+  content: '';
+  display: inline-block;
+  width: 2px;
+  height: 0.95em;
+  margin-inline-start: 3px;
+  vertical-align: -0.12em;
+  background: var(--color-brand);
+}
+
+.answer-body {
+  margin-top: 12px;
+  color: var(--color-ink);
+  font-size: 14.5px;
+  line-height: 1.8;
   overflow-wrap: anywhere;
 }
 
@@ -350,10 +594,16 @@ function handleBodyClick(event: MouseEvent) {
   margin-bottom: 0;
 }
 
+.answer-body :deep(strong) {
+  font-weight: 600;
+}
+
 .answer-body :deep(h3) {
   margin: 16px 0 6px;
   color: var(--color-ink);
-  font-size: 15px;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .answer-body :deep(ol),
@@ -366,13 +616,65 @@ function handleBodyClick(event: MouseEvent) {
   margin: 4px 0;
 }
 
+.answer-body :deep(li)::marker {
+  color: var(--color-subtle);
+}
+
+.answer-body :deep(.answer-table-wrap) {
+  max-width: 100%;
+  margin: 4px 0 14px;
+  overflow-x: auto;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--color-inner-highlight);
+}
+
+.answer-body :deep(table) {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.answer-body :deep(th) {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--color-line-strong);
+  background: var(--color-surface-subtle);
+  color: var(--color-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.answer-body :deep(td) {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--color-line);
+  color: var(--color-ink-secondary);
+  vertical-align: top;
+}
+
+.answer-body :deep(td:first-child) {
+  color: var(--color-ink);
+  font-weight: 500;
+}
+
+.answer-body :deep(tbody tr:last-child td) {
+  border-bottom: 0;
+}
+
+.answer-body :deep(tbody tr:hover td) {
+  background: var(--color-hover-row);
+}
+
 .answer-body :deep(code) {
-  padding: 2px 6px;
-  border-radius: 6px;
-  color: var(--color-brand);
-  background: var(--color-brand-soft);
+  padding: 1px 5px;
+  border: 1px solid var(--color-line);
+  border-radius: 4px;
+  color: var(--color-ink-secondary);
+  background: var(--color-surface-subtle);
   font-family: var(--font-mono);
-  font-size: 0.88em;
+  font-size: 0.86em;
 }
 
 .answer-body :deep(.inline-citation),
@@ -380,25 +682,27 @@ function handleBodyClick(event: MouseEvent) {
   display: inline-flex;
   align-items: center;
   min-height: 0;
-  padding: 0 5px;
+  padding: 0 4px;
   margin: 0 2px;
-  border: 1px solid var(--color-brand-border);
-  border-radius: 6px;
-  color: var(--color-brand);
-  background: var(--color-brand-soft);
+  border: 1px solid var(--color-line-strong);
+  border-radius: 4px;
+  color: var(--color-ink-secondary);
+  background: var(--color-surface-subtle);
   font: inherit;
-  font-size: 0.82em;
-  font-weight: 700;
-  vertical-align: baseline;
+  font-family: var(--font-mono);
+  font-size: 0.74em;
+  font-weight: 500;
+  line-height: 1.6;
+  vertical-align: 0.12em;
   cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
 .answer-body :deep(.inline-citation:hover),
 .inline-citation:hover {
-  border-color: var(--color-brand);
-  background: var(--color-brand);
-  color: #ffffff;
+  border-color: var(--color-brand-border);
+  background: var(--color-brand-soft);
+  color: var(--color-ink);
 }
 
 .answer-body--streaming :deep(p:last-child)::after,
@@ -413,28 +717,141 @@ function handleBodyClick(event: MouseEvent) {
   background: var(--color-brand);
 }
 
+/* 流式阶段步骤条 */
+.answer-steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 4px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.answer-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px 3px 7px;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  color: var(--color-subtle);
+  transition: color 0.2s ease, border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.answer-step + .answer-step::before {
+  content: '';
+  width: 10px;
+  height: 1px;
+  margin: 0 4px 0 -12px;
+  background: var(--color-line-strong);
+}
+
+.answer-step-mark {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border: 1px solid var(--color-subtle);
+  border-radius: 50%;
+}
+
+.answer-step--done {
+  color: var(--color-muted);
+}
+
+.answer-step--done .answer-step-mark {
+  border-color: var(--color-success);
+  background: var(--color-success);
+}
+
+.answer-step--active {
+  border-color: var(--color-brand-border);
+  background: var(--color-brand-soft);
+  color: var(--color-ink);
+}
+
+.answer-step--active .answer-step-mark {
+  border-color: var(--color-brand);
+  background: var(--color-brand);
+  animation: answer-pulse 1.2s ease-in-out infinite;
+}
+
+.answer-step-time {
+  color: var(--color-subtle);
+  font-size: 11px;
+}
+
+/* 拒答 / 部分回答后的下一步引导 */
+.next-steps {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-line);
+}
+
+.next-hint {
+  margin: 6px 0 0;
+  color: var(--color-muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.next-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.next-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-control);
+  color: var(--color-ink-secondary);
+  background: var(--color-surface-subtle);
+  font-size: 12px;
+  font-weight: 500;
+  transition: border-color 0.12s ease, color 0.12s ease, background-color 0.12s ease;
+}
+
+.next-action svg {
+  width: 13px;
+  height: 13px;
+}
+
+.next-action:hover {
+  border-color: var(--color-line-hover);
+  background: var(--color-surface-muted);
+  color: var(--color-ink);
+}
+
 .claims,
 .citations {
-  margin-top: 16px;
-  padding-top: 14px;
+  margin-top: 14px;
+  padding-top: 12px;
   border-top: 1px solid var(--color-line);
 }
 
 .section-label {
   display: block;
-  color: var(--color-muted);
+  color: var(--color-subtle);
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: 500;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
 .claims p {
   margin: 8px 0 0;
-  padding: 8px 12px;
+  padding: 7px 11px;
+  border: 1px solid var(--color-line);
   border-radius: var(--radius-control);
   background: var(--color-surface-subtle);
-  font-size: 13.5px;
+  font-size: 13px;
   line-height: 1.65;
   color: var(--color-ink-secondary);
 }
@@ -442,8 +859,8 @@ function handleBodyClick(event: MouseEvent) {
 .citation-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 9px;
+  gap: 6px;
+  margin-top: 8px;
 }
 
 .answer-footer {
@@ -452,25 +869,26 @@ function handleBodyClick(event: MouseEvent) {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-top: 16px;
-  padding-top: 12px;
+  margin-top: 14px;
+  padding-top: 10px;
   border-top: 1px solid var(--color-line);
 }
 
 .retry-link {
   margin-inline-start: auto;
-  min-height: 30px;
-  padding: 0 12px;
-  border: 1px solid var(--color-brand-border);
-  border-radius: var(--radius-pill);
-  color: var(--color-brand);
-  background: var(--color-brand-soft);
+  min-height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-control);
+  color: var(--color-ink-secondary);
+  background: var(--color-surface);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .retry-link:hover {
-  background: var(--color-brand-soft-hover);
+  border-color: var(--color-line-hover);
+  color: var(--color-ink);
 }
 
 @keyframes answer-pulse {
@@ -497,8 +915,7 @@ function handleBodyClick(event: MouseEvent) {
 
 @media (max-width: 540px) {
   .answer-card {
-    padding: 14px 15px;
-    border-radius: 14px;
+    padding: 13px 14px;
   }
 }
 </style>

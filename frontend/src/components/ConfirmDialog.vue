@@ -80,6 +80,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* Linear 弹窗：遮罩轻模糊 + 提升表面 + 发丝线 */
 .dialog-backdrop {
   position: fixed;
   inset: 0;
@@ -88,82 +89,116 @@ onBeforeUnmount(() => {
   place-items: center;
   padding: 20px;
   background: var(--color-backdrop);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  animation: backdrop-in 0.14s ease-out;
 }
 
 .dialog {
-  width: min(440px, 100%);
-  padding: 26px;
+  width: min(420px, 100%);
+  padding: 20px;
   border: 1px solid var(--color-line-strong);
-  border-radius: 20px;
-  background: var(--color-surface);
-  box-shadow: var(--shadow-overlay);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight), var(--shadow-overlay);
+  animation: dialog-in 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .dialog:focus {
   outline: none;
 }
 
+/* 眉标：琥珀小圆点 + 等宽灰字 */
 .dialog-kicker {
-  margin: 0 0 8px;
-  color: var(--color-amber);
-  font-size: 11px;
-  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 10px;
+  color: var(--color-muted);
+  font-size: 10.5px;
+  font-weight: 500;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
+.dialog-kicker::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-amber);
+}
+
 h2 {
-  margin: 0 0 10px;
-  font-size: 18px;
-  font-weight: 700;
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--color-ink);
 }
 
 .dialog-description {
   margin: 0;
-  color: var(--color-ink-secondary);
-  font-size: 13.5px;
-  line-height: 1.65;
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .dialog-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
-  margin-top: 24px;
+  gap: 8px;
+  margin: 20px -20px -20px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--color-line);
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
+  background: var(--color-surface-subtle);
 }
 
 .button {
-  min-height: 38px;
-  padding: 0 18px;
+  min-height: 30px;
+  padding: 0 13px;
   border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-control);
-  font-size: 13px;
-  font-weight: 600;
-  transition: background-color 0.15s ease, border-color 0.15s ease, filter 0.15s ease;
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .button--quiet {
   color: var(--color-ink-secondary);
-  background: var(--color-surface);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight);
 }
 
 .button--quiet:hover {
-  background: var(--color-surface-subtle);
-  border-color: var(--color-brand-border);
+  background: var(--color-surface-muted);
+  border-color: var(--color-line-hover);
   color: var(--color-ink);
 }
 
+/* 高对比反色主按钮 */
 .button--primary {
-  color: #ffffff;
-  border: 0;
-  background: var(--color-brand-gradient);
-  box-shadow: var(--color-brand-glow);
+  color: var(--color-cta-ink);
+  border-color: transparent;
+  background: var(--color-cta-bg);
+  box-shadow: var(--color-cta-shadow);
 }
 
 .button--primary:hover {
-  filter: brightness(1.06);
+  background: var(--color-cta-hover);
+}
+
+@keyframes backdrop-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
 }
 </style>

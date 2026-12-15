@@ -46,6 +46,12 @@ function formatLatency(value?: number | null): string {
   return `${Math.round(value)} ms`
 }
 
+// 细进度条宽度（0~1 的比例/评分），空值返回 null 不渲染
+function barWidth(value?: number | null): string | null {
+  if (value === null || value === undefined || Number.isNaN(value)) return null
+  return `${Math.max(0, Math.min(1, value)) * 100}%`
+}
+
 function confirmRunBatch() {
   confirmOpen.value = false
   emit('evaluateBatch', batchSize)
@@ -88,11 +94,13 @@ function confirmRunBatch() {
           <span>{{ t('onlineSummary.citationRate') }}</span>
           <strong class="mono">{{ formatRate(summary.citation_presence_rate) }}</strong>
           <small>{{ t('onlineSummary.citationRateSub', { num: summary.citation_presence_rate.numerator, den: summary.citation_presence_rate.denominator }) }}</small>
+          <i v-if="barWidth(summary.citation_presence_rate?.value)" class="metric-bar" aria-hidden="true"><b :style="{ width: barWidth(summary.citation_presence_rate?.value) ?? '0%' }"></b></i>
         </article>
         <article class="metric">
           <span>{{ t('onlineSummary.negFeedbackRate') }}</span>
           <strong class="mono">{{ formatRate(summary.negative_feedback_rate) }}</strong>
           <small>{{ t('onlineSummary.negFeedbackSub', { unhelpful: summary.unhelpful_count, total: summary.feedback_count }) }}</small>
+          <i v-if="barWidth(summary.negative_feedback_rate?.value)" class="metric-bar metric-bar--danger" aria-hidden="true"><b :style="{ width: barWidth(summary.negative_feedback_rate?.value) ?? '0%' }"></b></i>
         </article>
         <article class="metric">
           <span>{{ t('onlineSummary.p50') }}</span>
@@ -110,19 +118,23 @@ function confirmRunBatch() {
         <article class="metric metric--ai">
           <span>{{ t('onlineSummary.aiEvaluated') }}</span>
           <strong class="mono">{{ summary.ai_evaluated_count }}</strong>
-          <small>
-            PASS {{ summary.ai_pass_count }} · WARN {{ summary.ai_warn_count }} · FAIL {{ summary.ai_fail_count }}
+          <small class="verdicts">
+            <span class="verdict verdict--pass">PASS <em class="mono">{{ summary.ai_pass_count }}</em></span>
+            <span class="verdict verdict--warn">WARN <em class="mono">{{ summary.ai_warn_count }}</em></span>
+            <span class="verdict verdict--fail">FAIL <em class="mono">{{ summary.ai_fail_count }}</em></span>
           </small>
         </article>
         <article class="metric metric--ai">
           <span>{{ t('onlineSummary.faithfulness') }}</span>
           <strong class="mono">{{ formatScore(summary.avg_faithfulness) }}</strong>
           <small>{{ t('onlineSummary.faithfulnessSub') }}</small>
+          <i v-if="barWidth(summary.avg_faithfulness)" class="metric-bar" aria-hidden="true"><b :style="{ width: barWidth(summary.avg_faithfulness) ?? '0%' }"></b></i>
         </article>
         <article class="metric metric--ai">
           <span>{{ t('onlineSummary.relevance') }}</span>
           <strong class="mono">{{ formatScore(summary.avg_answer_relevance) }}</strong>
           <small>{{ t('onlineSummary.relevanceSub') }}</small>
+          <i v-if="barWidth(summary.avg_answer_relevance)" class="metric-bar" aria-hidden="true"><b :style="{ width: barWidth(summary.avg_answer_relevance) ?? '0%' }"></b></i>
         </article>
         <article class="metric metric--ai">
           <span>{{ t('onlineSummary.citOverall') }}</span>
@@ -130,6 +142,7 @@ function confirmRunBatch() {
             {{ formatScore(summary.avg_citation_support) }} / {{ formatScore(summary.avg_overall_score) }}
           </strong>
           <small>{{ t('onlineSummary.citOverallSub') }}</small>
+          <i v-if="barWidth(summary.avg_overall_score)" class="metric-bar" aria-hidden="true"><b :style="{ width: barWidth(summary.avg_overall_score) ?? '0%' }"></b></i>
         </article>
       </div>
     </div>
@@ -148,12 +161,13 @@ function confirmRunBatch() {
 </template>
 
 <style scoped>
+/* 在线评测 KPI 指标条 */
 .online-summary {
-  padding: 20px;
-  border: 1px solid var(--color-line);
+  padding: 16px;
+  border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-panel);
   background: var(--color-surface);
-  box-shadow: var(--shadow-panel);
+  box-shadow: var(--color-inner-highlight), var(--shadow-panel);
 }
 
 .section-head {
@@ -165,122 +179,223 @@ function confirmRunBatch() {
 }
 
 .eyebrow {
-  color: var(--color-cobalt);
+  color: var(--color-subtle);
   font-family: var(--font-mono);
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: 500;
   letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 h2 {
-  margin: 4px 0 0;
-  font-size: 18px;
+  margin: 3px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--color-ink);
 }
 
 .meta-pills {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 10px;
+  gap: 6px;
+  margin-top: 8px;
 }
 
 .meta-pill {
-  padding: 3px 10px;
-  border: 1px solid var(--color-line);
-  border-radius: 999px;
-  background: var(--color-surface-subtle);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-pill);
+  background: transparent;
   color: var(--color-muted);
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .meta-pill--warn {
-  border-color: var(--color-amber-border);
-  color: var(--color-amber);
-  background: var(--color-amber-soft);
+  color: var(--color-ink-secondary);
 }
 
+.meta-pill--warn::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-amber);
+}
+
+/* 高对比反色主按钮 */
 .batch-btn {
-  min-height: 38px;
-  padding: 0 16px;
+  min-height: 30px;
+  padding: 0 14px;
   border: 0;
   border-radius: var(--radius-control);
-  background: var(--color-brand-gradient);
-  color: #ffffff;
-  font-size: 13px;
-  font-weight: 600;
-  box-shadow: var(--color-brand-glow);
-  transition: filter 0.15s ease, opacity 0.15s ease;
+  background: var(--color-cta-bg);
+  color: var(--color-cta-ink);
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: var(--color-cta-shadow);
+  transition: background-color 0.14s ease, opacity 0.14s ease;
 }
 
 .batch-btn:hover:not(:disabled) {
-  filter: brightness(1.06);
+  background: var(--color-cta-hover);
 }
 
 .batch-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.4;
   box-shadow: none;
   cursor: not-allowed;
 }
 
 .groups {
   display: grid;
-  gap: 12px;
-  margin-top: 18px;
+  gap: 8px;
+  margin-top: 14px;
 }
 
 .metric-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 
 .score-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 
+/* 细边框指标卡：大号等宽数字 + 小号灰色标签 */
 .metric {
-  min-height: 92px;
-  padding: 14px 16px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 86px;
+  padding: 12px 14px 14px;
   border: 1px solid var(--color-line);
   border-radius: var(--radius-control);
   background: var(--color-surface-subtle);
+  box-shadow: var(--color-inner-highlight);
+  overflow: hidden;
 }
 
-.metric--ai {
-  border-color: var(--color-brand-border);
-  background: var(--color-brand-soft);
+/* AI 评分组：左上角品牌小标记代替整块彩色底 */
+.metric--ai::after {
+  content: 'AI';
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 0 5px;
+  border: 1px solid var(--color-brand-border);
+  border-radius: 4px;
+  color: var(--color-brand);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 15px;
+  letter-spacing: 0.04em;
 }
 
-.metric span {
+.metric > span {
   display: block;
+  padding-right: 22px;
   color: var(--color-muted);
   font-size: 11.5px;
+  font-weight: 500;
 }
 
 .metric strong {
   display: block;
   margin-top: 8px;
   color: var(--color-ink);
-  font-size: 19px;
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
 }
 
 .metric small {
   display: block;
-  margin-top: 6px;
-  color: var(--color-muted);
+  margin-top: 5px;
+  color: var(--color-subtle);
   font-size: 11px;
 }
 
+/* 细进度条 */
+.metric-bar {
+  display: block;
+  height: 2px;
+  margin-top: auto;
+  border-radius: 2px;
+  background: var(--color-line-strong);
+  overflow: hidden;
+  transform: translateY(6px);
+}
+
+.metric-bar b {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--color-ink-secondary);
+}
+
+.metric-bar--danger b {
+  background: var(--color-danger);
+}
+
+/* PASS / WARN / FAIL 小圆点计数 */
+.verdicts {
+  display: flex !important;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.verdict {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--color-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+}
+
+.verdict::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.verdict em {
+  color: var(--color-ink-secondary);
+  font-style: normal;
+}
+
+.verdict--pass::before {
+  background: var(--color-success);
+}
+
+.verdict--warn::before {
+  background: var(--color-amber);
+}
+
+.verdict--fail::before {
+  background: var(--color-danger);
+}
+
 .empty-box {
-  margin-top: 16px;
-  padding: 18px;
+  margin-top: 14px;
+  padding: 16px;
+  border: 1px dashed var(--color-line-strong);
   border-radius: var(--radius-control);
   color: var(--color-muted);
-  background: var(--color-surface-subtle);
-  font-size: 13.5px;
+  font-size: 13px;
 }
 
 @media (max-width: 960px) {

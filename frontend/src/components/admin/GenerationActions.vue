@@ -26,6 +26,7 @@ const canValidate = computed(() => ['building', 'ready', 'validating'].includes(
 </template>
 
 <style scoped>
+/* 工具栏式操作组：中性细边框，Promote/Rollback 用红色描边 */
 .actions {
   display: flex;
   flex-wrap: wrap;
@@ -35,35 +36,41 @@ const canValidate = computed(() => ['building', 'ready', 'validating'].includes(
 }
 
 .actions button {
-  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
   padding: 0 10px;
   border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-control);
   color: var(--color-ink-secondary);
-  background: var(--color-surface);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .actions button:enabled:hover {
-  background: var(--color-cobalt-soft);
-  border-color: var(--color-cobalt-border);
-  color: var(--color-cobalt);
+  background: var(--color-surface-muted);
+  border-color: var(--color-line-hover);
+  color: var(--color-ink);
 }
 
 .actions button.danger {
-  border-color: var(--color-amber-border);
-  color: var(--color-amber);
-  background: var(--color-amber-soft);
+  border-color: var(--color-danger-border);
+  color: var(--color-danger);
+  background: transparent;
+  box-shadow: none;
 }
 
 .actions button.danger:enabled:hover {
-  background: var(--color-amber-soft-hover);
-  border-color: var(--color-amber);
+  background: var(--color-danger-soft);
+  border-color: var(--color-danger);
+  color: var(--color-danger);
 }
 
 .actions button:disabled {
-  opacity: 0.45;
+  opacity: 0.4;
   cursor: not-allowed;
 }
 </style>

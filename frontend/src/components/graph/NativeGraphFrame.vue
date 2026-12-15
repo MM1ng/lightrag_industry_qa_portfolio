@@ -52,17 +52,17 @@ function fitNativeDocument(event: Event) {
   const doc = frame.contentDocument
   if (!doc?.getElementById('mynetwork') || doc.getElementById('ira-embedded-layout')) return
 
-  // 同源 PyVis 页面保持浅色淡紫点阵画布，保证后端固定节点配色始终清晰可读。
+  // 同源 PyVis 页面保持浅色中性点阵画布（不跟随深色主题），保证后端固定节点配色与深色标签始终清晰可读。
   const style = doc.createElement('style')
   style.id = 'ira-embedded-layout'
   style.textContent = `
     html, body { height: 100%; margin: 0; }
     html > body { background: transparent; }
-    html { background: radial-gradient(circle, rgba(110, 41, 246, 0.16) 1px, transparent 1.2px) 0 0 / 22px 22px, #FAFAFC; }
+    html { background: radial-gradient(circle, rgba(15, 16, 18, 0.10) 1px, transparent 1.2px) 0 0 / 24px 24px, #FCFCFD; }
     body > center:has(> h1:empty) { display: none; }
     body > .card { height: 100%; border: 0; border-radius: 0; background: transparent; }
     body > .card > #mynetwork { height: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; }
-    div.vis-navigation .vis-button { filter: hue-rotate(25deg) saturate(.78) brightness(.88); }
+    div.vis-navigation .vis-button { filter: grayscale(1) brightness(.9); }
     div.vis-tooltip { max-width: min(380px, calc(100vw - 24px)) !important; }
   `
   doc.head.append(style)
@@ -92,12 +92,11 @@ function fitNativeDocument(event: Event) {
 </template>
 
 <style scoped>
+/* PyVis iframe 容器：外框由 GraphView 统一提供（细边框 + 圆角） */
 .graph-frame {
-  --graph-height: clamp(380px, 56vh, 740px);
-  --graph-height: clamp(380px, 56dvh, 740px);
-  background:
-    radial-gradient(circle, var(--color-brand-border) 1px, transparent 1.2px) 0 0 / 22px 22px,
-    var(--color-surface-subtle);
+  --graph-height: clamp(460px, 64vh, 760px);
+  --graph-height: clamp(460px, 64dvh, 760px);
+  background: var(--color-canvas);
 }
 
 iframe {
@@ -105,6 +104,7 @@ iframe {
   inline-size: 100%;
   block-size: var(--graph-height);
   border: 0;
+  background: #FCFCFD;
 }
 
 .graph-state {
@@ -115,32 +115,37 @@ iframe {
   min-block-size: var(--graph-height);
   padding: 24px;
   text-align: center;
-}
-
-.graph-state--error {
-  background: var(--color-danger-soft);
+  background:
+    radial-gradient(circle, var(--color-line-strong) 1px, transparent 1.2px) 0 0 / 24px 24px,
+    var(--color-canvas);
 }
 
 .state-message {
   display: grid;
   justify-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .state-icon {
   display: grid;
   place-items: center;
-  width: 56px;
-  height: 56px;
-  border: 1px solid var(--color-brand-border);
-  border-radius: 16px;
-  background: var(--color-brand-soft);
-  color: var(--color-brand);
+  width: 40px;
+  height: 40px;
+  margin-block-end: 4px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-panel);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight);
+  color: var(--color-muted);
 }
 
 .state-icon svg {
-  inline-size: 32px;
-  block-size: 32px;
+  inline-size: 22px;
+  block-size: 22px;
+}
+
+.graph-state--loading .state-icon svg {
+  animation: frame-pulse 1.6s ease-in-out infinite;
 }
 
 .graph-state--error .state-icon {
@@ -151,30 +156,54 @@ iframe {
 
 .graph-state strong {
   color: var(--color-ink);
-  font-size: 16px;
-}
-
-.graph-state p {
-  max-inline-size: 420px;
-  margin: 0;
-  color: var(--color-muted);
-  line-height: 1.6;
-  font-size: 13.5px;
-}
-
-.graph-state button {
-  min-height: 36px;
-  padding-inline: 18px;
-  border: 0;
-  border-radius: var(--radius-pill);
-  color: #ffffff;
-  background: var(--color-brand-gradient);
-  box-shadow: var(--color-brand-glow);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
 }
 
+.graph-state p {
+  max-inline-size: 400px;
+  margin: 0;
+  color: var(--color-muted);
+  line-height: 1.55;
+  font-size: 12.5px;
+}
+
+.graph-state button {
+  min-height: 28px;
+  padding-inline: 12px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--color-cta-bg);
+  box-shadow: var(--color-cta-shadow);
+  color: var(--color-cta-ink);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
 .graph-state button:hover {
-  filter: brightness(1.06);
+  background: var(--color-cta-hover);
+}
+
+.graph-state button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--color-focus);
+}
+
+@keyframes frame-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .graph-state--loading .state-icon svg {
+    animation: none;
+  }
 }
 </style>

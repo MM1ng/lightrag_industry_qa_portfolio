@@ -3,6 +3,8 @@ import { useSessionStore } from './stores/session'
 
 const router = createRouter({
   history: createWebHistory(),
+  // 切换页面时回到顶部，避免带着上一页的滚动位置把标题压在顶栏下
+  scrollBehavior: (_to, _from, saved) => saved ?? { top: 0 },
   routes: [
     { path: '/', redirect: '/chat' },
     { path: '/chat', component: () => import('../views/ChatView.vue') },

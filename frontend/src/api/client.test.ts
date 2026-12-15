@@ -72,6 +72,48 @@ describe('ApiClient', () => {
     expect(result.answer).toBe('结论：请先停机。')
   })
 
+  it('streams thinking frames before deltas and preserves thinking metadata', async () => {
+    const frames = [
+      { type: 'stage', stage: 'retrieving' },
+      { type: 'stage', stage: 'thinking' },
+      { type: 'thinking', text: '先核对内存规格。' },
+      { type: 'thinking', text: '共支持 32 个槽位。' },
+      { type: 'stage', stage: 'generating' },
+      { type: 'delta', text: '支持 32 个 DDR5 内存插槽。' },
+      {
+        type: 'final',
+        payload: {
+          request_id: 'r2',
+          status: 'success',
+          answer: '支持 32 个 DDR5 内存插槽。',
+          citations: [],
+          claims: [],
+          evidence: [],
+          latency_ms: 820,
+          thinking_content: '先核对内存规格。共支持 32 个槽位。',
+          thinking_ms: 410,
+        },
+      },
+    ]
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(''), { status: 200, headers: { 'Content-Type': 'text/event-stream' } }))
+
+    const stages: string[] = []
+    let thinking = ''
+    let preview = ''
+    const result = await new ApiClient().queryKnowledgeBaseStream('kb-1', '支持多少槽位', [], {
+      enableThinking: true,
+      onStage: (stage) => stages.push(stage),
+      onThinking: (text) => { thinking += text },
+      onDelta: (text) => { preview += text },
+    })
+
+    expect(stages).toEqual(['retrieving', 'thinking', 'generating'])
+    expect(thinking).toBe('先核对内存规格。共支持 32 个槽位。')
+    expect(preview).toBe('支持 32 个 DDR5 内存插槽。')
+    expect(result.thinking_content).toBe('先核对内存规格。共支持 32 个槽位。')
+    expect(result.thinking_ms).toBe(410)
+  })
+
   it('turns a streamed error frame into a retryable client error', async () => {
     const frames = [{ type: 'error', code: 'QA_TIMEOUT', message: '问答请求超时，请稍后重试。' }]
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(''), { status: 200, headers: { 'Content-Type': 'text/event-stream' } }))

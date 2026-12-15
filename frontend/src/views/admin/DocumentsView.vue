@@ -67,6 +67,15 @@ async function deleteDocument() {
   }
 }
 
+// 状态胶囊色调：只影响小圆点颜色
+function statusTone(status: string | null | undefined): 'success' | 'warning' | 'danger' | 'neutral' {
+  if (!status) return 'neutral'
+  if (['indexed', 'active', 'done', 'parsed'].includes(status)) return 'success'
+  if (['pending', 'parsing', 'indexing', 'uploaded'].includes(status)) return 'warning'
+  if (status === 'failed') return 'danger'
+  return 'neutral'
+}
+
 watch(kbId, load)
 onMounted(load)
 </script>
@@ -95,8 +104,8 @@ onMounted(load)
           <tr>
             <th>{{ t('adminDocs.colFile') }}</th>
             <th>{{ t('adminDocs.colStatus') }}</th>
-            <th>{{ t('adminDocs.colPages') }}</th>
-            <th>{{ t('adminDocs.colChunks') }}</th>
+            <th class="num">{{ t('adminDocs.colPages') }}</th>
+            <th class="num">{{ t('adminDocs.colChunks') }}</th>
             <th class="col-actions">{{ t('adminDocs.colActions') }}</th>
           </tr>
         </thead>
@@ -107,11 +116,11 @@ onMounted(load)
               <small class="mono">{{ doc.file_hash.slice(0, 12) }} · v{{ doc.version }}</small>
             </td>
             <td>
-              <span class="pill" :class="{ 'pill--fail': doc.status === 'failed' }">{{ doc.status }}</span>
-              <small>{{ doc.parse_status }} / {{ doc.index_status }}</small>
+              <span class="pill" :class="[`pill--${statusTone(doc.status)}`, { 'pill--fail': doc.status === 'failed' }]">{{ doc.status }}</span>
+              <small class="mono">{{ doc.parse_status }} / {{ doc.index_status }}</small>
             </td>
-            <td class="mono">{{ doc.page_count ?? '—' }}</td>
-            <td class="mono">{{ doc.child_chunk_count ?? 0 }}</td>
+            <td class="mono num">{{ doc.page_count ?? '—' }}</td>
+            <td class="mono num">{{ doc.child_chunk_count ?? 0 }}</td>
             <td class="col-actions">
               <DocumentActions :document="doc" @replace="replaceDocument" @delete="pendingDelete = doc" />
             </td>
@@ -135,39 +144,85 @@ onMounted(load)
 </template>
 
 <style scoped>
+/* Linear Issues 风格紧凑列表 */
 table {
   min-width: 680px;
+}
+
+.table-wrap td {
+  padding-block: 9px;
+  vertical-align: middle;
+}
+
+.table-wrap th {
+  padding-block: 8px;
+  font-weight: 500;
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+td.num {
+  font-size: 12px;
 }
 
 .doc-name {
   display: block;
   color: var(--color-ink);
-  font-weight: 700;
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 
 td small {
   display: block;
   margin-top: 3px;
-  color: var(--color-muted);
-  font-size: 11.5px;
+  color: var(--color-subtle);
+  font-size: 11px;
 }
 
+/* 状态胶囊：小圆点 + 文字 */
 .pill {
-  display: inline-block;
-  padding: 2px 8px;
-  border: 1px solid var(--color-success-border);
-  border-radius: 999px;
-  color: var(--color-success);
-  background: var(--color-success-soft);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-pill);
+  color: var(--color-ink-secondary);
+  background: transparent;
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.pill::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-subtle);
+}
+
+.pill--success::before {
+  background: var(--color-success);
+}
+
+.pill--warning::before {
+  background: var(--color-amber);
+}
+
+.pill--danger::before,
+.pill--fail::before {
+  background: var(--color-danger);
 }
 
 .pill--fail {
   border-color: var(--color-danger-border);
   color: var(--color-danger);
-  background: var(--color-danger-soft);
 }
 
 .col-actions {
@@ -176,8 +231,9 @@ td small {
 }
 
 .empty-cell {
-  padding: 24px 16px;
+  padding: 28px 16px;
   text-align: center;
   color: var(--color-muted);
+  font-size: 13px;
 }
 </style>

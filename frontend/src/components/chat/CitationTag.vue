@@ -23,41 +23,48 @@ const { t } = useI18n()
 .citation-tag {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  min-height: 34px;
-  padding: 0 11px 0 8px;
+  gap: 7px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 0 9px 0 5px;
   border: 1px solid var(--color-line-strong);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   color: var(--color-ink-secondary);
   background: var(--color-surface-subtle);
   text-align: left;
   font-size: 12px;
-  font-weight: 500;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+  font-weight: 400;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.citation-tag span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .citation-tag b {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 1px 6px;
-  border-radius: 6px;
-  background: var(--color-brand-soft);
-  color: var(--color-brand);
-  font-size: 11px;
-  font-weight: 700;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  padding: 0 5px;
+  border: 1px solid var(--color-line);
+  border-radius: 4px;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  transition: color 0.12s ease, border-color 0.12s ease;
 }
 
 .citation-tag:hover {
-  border-color: var(--color-brand-border);
-  background: var(--color-surface);
+  border-color: var(--color-line-hover);
+  background: var(--color-surface-muted);
   color: var(--color-ink);
-  transform: translateY(-1px);
 }
 
 .citation-tag:hover b {
-  background: var(--color-brand);
-  color: #ffffff;
+  border-color: var(--color-brand-border);
+  color: var(--color-brand);
 }
 </style>

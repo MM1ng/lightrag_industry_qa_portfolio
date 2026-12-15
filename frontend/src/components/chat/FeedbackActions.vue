@@ -54,27 +54,26 @@ function submitNegative() {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  color: var(--color-muted);
+  gap: 6px;
+  color: var(--color-subtle);
   font-size: 12px;
 }
 
 .feedback > button {
-  min-height: 28px;
-  padding: 0 11px;
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-pill);
-  color: var(--color-ink-secondary);
-  background: var(--color-surface-subtle);
+  min-height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 6px;
+  color: var(--color-muted);
+  background: var(--color-surface);
   font-size: 12px;
-  font-weight: 600;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  font-weight: 500;
+  transition: border-color 0.12s ease, color 0.12s ease;
 }
 
 .feedback > button:hover {
-  color: var(--color-brand);
-  border-color: var(--color-brand-border);
-  background: var(--color-brand-soft);
+  color: var(--color-ink);
+  border-color: var(--color-line-hover);
 }
 
 .feedback-form {
@@ -82,50 +81,71 @@ function submitNegative() {
   gap: 10px;
   width: 100%;
   margin-top: 8px;
-  padding: 13px;
-  border: 1px solid var(--color-amber-border);
-  border-radius: 12px;
-  background: var(--color-amber-soft);
+  padding: 12px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-panel);
+  background: var(--color-surface-subtle);
 }
 
 .feedback-form label {
   display: grid;
   gap: 5px;
-  color: var(--color-ink);
+  color: var(--color-ink-secondary);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 select,
 textarea {
-  padding: 7px 10px;
+  padding: 6px 9px;
   border: 1px solid var(--color-line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: var(--color-surface);
   color: var(--color-ink);
   font-size: 12.5px;
 }
 
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: var(--color-brand-border);
+  box-shadow: 0 0 0 3px var(--color-focus);
+}
+
 select {
-  min-height: 34px;
+  min-height: 32px;
 }
 
 .feedback-submit {
   justify-self: start;
-  min-height: 32px;
-  padding: 0 14px;
+  min-height: 28px;
+  padding: 0 12px;
   border: 0;
-  border-radius: var(--radius-pill);
-  color: #ffffff;
-  background: var(--color-amber);
+  border-radius: var(--radius-control);
+  color: var(--color-cta-ink);
+  background: var(--color-cta-bg);
+  box-shadow: var(--color-cta-shadow);
   font-size: 12px;
   font-weight: 600;
 }
 
+.feedback-submit:hover {
+  background: var(--color-cta-hover);
+}
+
 .feedback-done {
-  display: inline-block;
-  color: var(--color-success);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-muted);
   font-size: 12px;
-  font-weight: 600;
+}
+
+.feedback-done::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-success);
 }
 </style>

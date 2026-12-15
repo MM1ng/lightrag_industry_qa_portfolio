@@ -1,3 +1,123 @@
+<script lang="ts">
+import {
+  onBeforeUnmount as onThemeBeforeUnmount,
+  onMounted as onThemeMounted,
+  shallowRef as themeShallowRef,
+} from 'vue'
+
+/*
+ * 图谱类型调色板（Linear 标签色风格）。
+ * 后端按类型从 D3/Tableau 调色板分配颜色，前端将其映射到一组
+ * 在曜石黑背景上饱和度适中的颜色；浅色主题使用对应更深一档的色值。
+ * 槽位顺序：靛蓝、青、绿、琥珀、橙、橙红、紫、粉、灰、橄榄、蓝、蓝绿。
+ */
+const GRAPH_TYPE_PALETTE = {
+  dark: [
+    '#7C80F0', '#3CB7D3', '#4CB782', '#E0A93E', '#E8794A', '#E5625C',
+    '#A47BE8', '#DE6FA8', '#8A8F98', '#A5B84E', '#4EA0F0', '#3DB5A4',
+  ],
+  light: [
+    '#5E6AD2', '#0B8BA8', '#23885A', '#B07A16', '#C95A26', '#CC3F3A',
+    '#7C4FD0', '#BC3F7C', '#6B7079', '#6E8221', '#2370C8', '#16877A',
+  ],
+} as const
+
+/** 后端调色板色值 → 前端调色板槽位（按色相就近映射） */
+const BACKEND_COLOR_SLOT: Record<string, number> = {
+  '#1F77B4': 0,
+  '#FF7F0E': 4,
+  '#2CA02C': 2,
+  '#D62728': 5,
+  '#9467BD': 6,
+  '#8C564B': 3,
+  '#E377C2': 7,
+  '#7F7F7F': 3,
+  '#BCBD22': 9,
+  '#17BECF': 1,
+  '#4E79A7': 10,
+  '#F28E2B': 3,
+  '#59A14F': 11,
+  '#E15759': 5,
+  '#B07AA1': 7,
+  '#76B7B2': 11,
+  '#9AA0A6': 8,
+}
+
+function hashSlot(text: string): number {
+  let hash = 0
+  for (let i = 0; i < text.length; i += 1) {
+    hash = (hash * 31 + text.charCodeAt(i)) | 0
+  }
+  return Math.abs(hash) % GRAPH_TYPE_PALETTE.dark.length
+}
+
+/** 将后端节点颜色/类型解析为当前主题下的调色板颜色（画布、图例、详情、数据表共用） */
+export function resolveGraphNodeColor(color: string | null | undefined, type: string | null | undefined, dark: boolean): string {
+  const palette = dark ? GRAPH_TYPE_PALETTE.dark : GRAPH_TYPE_PALETTE.light
+  const slot = color ? BACKEND_COLOR_SLOT[color.toUpperCase()] : undefined
+  if (slot !== undefined) return palette[slot]!
+  return palette[hashSlot(type || color || '')]!
+}
+
+/** 读取当前主题：未设置 data-theme 时 tokens.css 默认是深色 */
+export function readGraphThemeIsDark(): boolean {
+  if (typeof document === 'undefined') return true
+  return document.documentElement.getAttribute('data-theme') !== 'light'
+}
+
+/** 组合式函数：监听 <html data-theme> 变化，返回是否深色主题 */
+export function useGraphThemeIsDark() {
+  const isDark = themeShallowRef(readGraphThemeIsDark())
+  let observer: MutationObserver | null = null
+  onThemeMounted(() => {
+    isDark.value = readGraphThemeIsDark()
+    if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return
+    observer = new MutationObserver(() => {
+      isDark.value = readGraphThemeIsDark()
+    })
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+  })
+  onThemeBeforeUnmount(() => observer?.disconnect())
+  return isDark
+}
+
+/** 画布非节点元素的主题色（背景、选中环、连线、标签） */
+export const GRAPH_CANVAS_THEME = {
+  dark: {
+    background2d: '#08090A',
+    background3d: '#08090A',
+    ringSelected: '#F2B84B',
+    ringFocus: '#7170FF',
+    linkActive: '#828FFF',
+    linkIdle: 'rgba(255, 255, 255, 0.14)',
+    linkDimmed: 'rgba(255, 255, 255, 0.045)',
+    link3d: 'rgba(255, 255, 255, 0.2)',
+    labelBg: 'rgba(15, 16, 17, 0.88)',
+    labelBorder: 'rgba(255, 255, 255, 0.09)',
+    labelInk: '#D0D6E0',
+    labelInkStrong: '#F7F8F8',
+    edgeLabelInk: 'rgba(138, 143, 152, 0.92)',
+    dimAlpha: 0.16,
+  },
+  light: {
+    background2d: '#FCFCFD',
+    background3d: '#F4F5F7',
+    ringSelected: '#B45309',
+    ringFocus: '#5E6AD2',
+    linkActive: '#5E6AD2',
+    linkIdle: 'rgba(15, 16, 18, 0.16)',
+    linkDimmed: 'rgba(15, 16, 18, 0.05)',
+    link3d: 'rgba(15, 16, 18, 0.22)',
+    labelBg: 'rgba(255, 255, 255, 0.92)',
+    labelBorder: 'rgba(15, 16, 18, 0.1)',
+    labelInk: '#3C4048',
+    labelInkStrong: '#0F1012',
+    edgeLabelInk: 'rgba(60, 64, 72, 0.85)',
+    dimAlpha: 0.2,
+  },
+} as const
+</script>
+
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { translateGraphType, useI18n } from '../../i18n'
@@ -66,7 +186,7 @@ const stageRef = ref<HTMLElement | null>(null)
 const viewportRef = ref<HTMLElement | null>(null)
 const hoveredNodeId = shallowRef<string | null>(null)
 const hoveredEdgeId = shallowRef<string | null>(null)
-const isDarkTheme = shallowRef(false)
+const isDarkTheme = shallowRef(readGraphThemeIsDark())
 const isFullscreen = shallowRef(false)
 const engineLoading = shallowRef(false)
 const engineError = shallowRef('')
@@ -116,9 +236,15 @@ const topDegreeThreshold = computed(() => {
   return sorted[Math.min(9, sorted.length - 1)] ?? 0
 })
 
+const canvasTheme = computed(() => (isDarkTheme.value ? GRAPH_CANVAS_THEME.dark : GRAPH_CANVAS_THEME.light))
+
 function syncThemeFlag() {
-  isDarkTheme.value = typeof document !== 'undefined'
-    && document.documentElement.getAttribute('data-theme') === 'dark'
+  isDarkTheme.value = readGraphThemeIsDark()
+}
+
+/** 节点基础色：按类型映射到当前主题调色板 */
+function nodeBaseColor(node: GraphNodeDatum): string {
+  return resolveGraphNodeColor(node.color, node.type, isDarkTheme.value)
 }
 
 function nodeRadius(degree: number): number {
@@ -145,7 +271,7 @@ function sync3DPerformance(instance: Force3DController) {
 function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace('#', '')
   if (!/^[0-9a-f]{6}$/i.test(clean)) {
-    return `rgba(110, 41, 246, ${alpha})`
+    return `rgba(138, 143, 152, ${alpha})`
   }
   const r = Number.parseInt(clean.slice(0, 2), 16)
   const g = Number.parseInt(clean.slice(2, 4), 16)
@@ -252,7 +378,7 @@ async function mount2DEngine() {
     if (!viewportRef.value || props.mode !== '2d') return
     const ForceGraphCtor = mod.default as unknown as new (element: HTMLElement) => Force2DController
     const { width, height } = measureViewport()
-    const bg = isDarkTheme.value ? '#0D0E17' : '#FAFAFC'
+    const bg = canvasTheme.value.background2d
     const instance = new ForceGraphCtor(el)
     ;(instance as any)
       .width(width)
@@ -264,8 +390,8 @@ async function mount2DEngine() {
       .nodeRelSize(1)
       .nodeVal((n: GraphNodeDatum) => Math.max(1, nodeRadius(n.degree)))
       .nodeColor((n: GraphNodeDatum) => {
-        const base = n.color || '#6E29F6'
-        return isNodeHighlighted(n.id) ? base : hexToRgba(base, isDarkTheme.value ? 0.18 : 0.22)
+        const base = nodeBaseColor(n)
+        return isNodeHighlighted(n.id) ? base : hexToRgba(base, canvasTheme.value.dimAlpha)
       })
       .nodeLabel((n: GraphNodeDatum) => formatNodeTooltip(n))
       .nodeCanvasObjectMode(() => 'after')
@@ -282,7 +408,7 @@ async function mount2DEngine() {
           ctx.beginPath()
           ctx.arc(x, y, r + 3 / Math.sqrt(Math.max(0.5, globalScale)), 0, 2 * Math.PI, false)
           ctx.lineWidth = 2 / Math.max(0.6, globalScale)
-          ctx.strokeStyle = isSelected ? '#F59E0B' : '#6E29F6'
+          ctx.strokeStyle = isSelected ? canvasTheme.value.ringSelected : canvasTheme.value.ringFocus
           ctx.stroke()
           ctx.restore()
         }
@@ -317,24 +443,22 @@ async function mount2DEngine() {
         } else {
           ctx.rect(boxX, boxY, boxW, boxH)
         }
-        ctx.fillStyle = isDarkTheme.value ? 'rgba(17, 18, 27, 0.84)' : 'rgba(255, 255, 255, 0.90)'
+        ctx.fillStyle = canvasTheme.value.labelBg
         ctx.fill()
         ctx.lineWidth = 0.7 / safeScale
-        ctx.strokeStyle = isDarkTheme.value ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.10)'
+        ctx.strokeStyle = canvasTheme.value.labelBorder
         ctx.stroke()
         ctx.textAlign = 'center'
         ctx.textBaseline = 'top'
-        ctx.fillStyle = isDarkTheme.value ? '#F4F4F8' : '#18181B'
+        ctx.fillStyle = isSelected || isCenter || isFocused ? canvasTheme.value.labelInkStrong : canvasTheme.value.labelInk
         ctx.fillText(text, x, boxY + padY)
         ctx.restore()
       })
       .linkLabel((l: GraphEdgeDatum) => formatEdgeTooltip(l))
       .linkColor((l: GraphEdgeDatum) => {
-        if (isLinkHighlighted(l)) return isDarkTheme.value ? '#A78BFA' : '#6E29F6'
-        if (activeNodeId.value || props.selectedEdgeId) {
-          return isDarkTheme.value ? 'rgba(148, 163, 184, 0.12)' : 'rgba(100, 116, 139, 0.14)'
-        }
-        return isDarkTheme.value ? 'rgba(148, 163, 184, 0.36)' : 'rgba(100, 116, 139, 0.34)'
+        if (isLinkHighlighted(l)) return canvasTheme.value.linkActive
+        if (activeNodeId.value || props.selectedEdgeId) return canvasTheme.value.linkDimmed
+        return canvasTheme.value.linkIdle
       })
       .linkWidth((l: GraphEdgeDatum) => (isLinkHighlighted(l) ? 2.4 : Math.min(2.2, 0.9 + (l.weight - 1) * 0.35)))
       .linkDirectionalArrowLength(4.2)
@@ -357,7 +481,7 @@ async function mount2DEngine() {
         ctx.font = `500 ${fontSize}px Inter, sans-serif`
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'
-        ctx.fillStyle = isDarkTheme.value ? 'rgba(196, 198, 214, 0.85)' : 'rgba(63, 63, 70, 0.82)'
+        ctx.fillStyle = canvasTheme.value.edgeLabelInk
         ctx.fillText(label, midX, midY)
         ctx.restore()
       })
@@ -414,7 +538,7 @@ async function mount3DEngine() {
       opts?: { rendererConfig?: Record<string, unknown> },
     ) => Force3DController
     const { width, height } = measureViewport()
-    const bg = isDarkTheme.value ? '#09090F' : '#111322'
+    const bg = canvasTheme.value.background3d
     const instance = new ForceGraph3DCtor(el, {
       rendererConfig: { antialias: true, alpha: false },
     })
@@ -432,14 +556,14 @@ async function mount3DEngine() {
           : Math.max(1.5, Math.log1p(Math.max(0, n.degree)) * 3 + 1.5),
       )
       .nodeColor((n: GraphNodeDatum) => {
-        if (n.id === props.selectedNodeId) return '#F59E0B'
-        const base = n.color || '#8B5CF6'
-        return isNodeHighlighted(n.id) ? base : hexToRgba(base, 0.25)
+        if (n.id === props.selectedNodeId) return canvasTheme.value.ringSelected
+        const base = nodeBaseColor(n)
+        return isNodeHighlighted(n.id) ? base : hexToRgba(base, canvasTheme.value.dimAlpha + 0.06)
       })
       .nodeOpacity(0.94)
       .nodeLabel((n: GraphNodeDatum) => formatNodeTooltip(n))
       .linkLabel((l: GraphEdgeDatum) => formatEdgeTooltip(l))
-      .linkColor((l: GraphEdgeDatum) => (isLinkHighlighted(l) ? '#A78BFA' : 'rgba(148, 163, 184, 0.42)'))
+      .linkColor((l: GraphEdgeDatum) => (isLinkHighlighted(l) ? canvasTheme.value.linkActive : canvasTheme.value.link3d))
       .linkWidth((l: GraphEdgeDatum) => (isLinkHighlighted(l) ? 2.2 : isLargeGraph.value ? 0 : 0.9))
       .linkDirectionalParticles((l: GraphEdgeDatum) => (isLinkHighlighted(l) ? 3 : 0))
       .linkDirectionalParticleWidth(2.2)
@@ -468,8 +592,14 @@ async function mount3DEngine() {
         emit('clear-selection')
       })
 
+    ;(instance as any).onEngineStop(() => {
+      if (!pendingAutoFit3D) return
+      pendingAutoFit3D = false
+      graph3D?.zoomToFit(600, 40)
+    })
     sync3DPerformance(instance)
     graph3D = instance
+    pendingAutoFit3D = true
     instance.graphData(buildGraphData())
     setTimeout(() => {
       graph3D?.zoomToFit(600, 60)
@@ -509,6 +639,9 @@ function zoomIn() {
   }
 }
 
+// 新数据载入后，等力导向布局停止再适配一次视野
+let pendingAutoFit3D = false
+
 function zoomOut() {
   if (props.mode === '2d' && graph2D) {
     graph2D.zoom(Math.max(0.25, graph2D.zoom() / 1.35), 240)
@@ -527,6 +660,7 @@ function resetLayout() {
     graph2D.graphData(buildGraphData()).d3ReheatSimulation()
     setTimeout(() => graph2D?.zoomToFit(420, 48), 260)
   } else if (props.mode === '3d' && graph3D) {
+    pendingAutoFit3D = true
     graph3D.graphData(buildGraphData()).d3ReheatSimulation()
     setTimeout(() => graph3D?.zoomToFit(520, 60), 320)
   }
@@ -597,6 +731,7 @@ watch(
       setTimeout(() => graph2D?.zoomToFit(400, 48), 200)
     } else if (props.mode === '3d' && graph3D) {
       sync3DPerformance(graph3D)
+      pendingAutoFit3D = true
       graph3D.graphData(nextData)
       setTimeout(() => graph3D?.zoomToFit(500, 60), 260)
     } else {
@@ -616,9 +751,21 @@ watch(
   },
 )
 
-watch(isDarkTheme, (dark) => {
-  if (graph2D) graph2D.backgroundColor(dark ? '#0D0E17' : '#FAFAFC')
-  if (graph3D) graph3D.backgroundColor(dark ? '#09090F' : '#111322')
+// 主题切换：更新背景色，并重新设置颜色访问器以触发节点/连线重绘
+watch(isDarkTheme, () => {
+  const theme = canvasTheme.value
+  if (graph2D) {
+    const g = graph2D as any
+    graph2D.backgroundColor(theme.background2d)
+    g.nodeColor(g.nodeColor())
+    g.linkColor(g.linkColor())
+  }
+  if (graph3D) {
+    const g = graph3D as any
+    graph3D.backgroundColor(theme.background3d)
+    g.nodeColor(g.nodeColor())
+    g.linkColor(g.linkColor())
+  }
 })
 
 onMounted(() => {
@@ -699,19 +846,20 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* WebGL 舞台：接近 --color-canvas 的底色，外框由父级圆角容器提供 */
 .graph-canvas-stage {
   position: relative;
   min-inline-size: 0;
-  block-size: clamp(440px, 60vh, 720px);
-  block-size: clamp(440px, 60dvh, 720px);
+  block-size: clamp(460px, 64vh, 760px);
+  block-size: clamp(460px, 64dvh, 760px);
   overflow: hidden;
   background:
-    radial-gradient(circle, var(--color-brand-border) 1px, transparent 1.2px) 0 0 / 22px 22px,
+    radial-gradient(circle, var(--color-line-strong) 1px, transparent 1.2px) 0 0 / 24px 24px,
     var(--color-canvas);
 }
 
 .graph-canvas-stage.is-3d {
-  background: #111322;
+  background: var(--color-canvas);
 }
 
 .graph-canvas-stage.is-fullscreen {
@@ -724,6 +872,7 @@ onBeforeUnmount(() => {
   block-size: 100%;
 }
 
+/* 无 Canvas 环境（如测试/老旧浏览器）的降级摘要 */
 .canvas-fallback {
   position: absolute;
   inset: 0;
@@ -734,27 +883,45 @@ onBeforeUnmount(() => {
   padding: 24px;
   text-align: center;
   color: var(--color-muted);
+  font-size: 12.5px;
+}
+
+.canvas-fallback p {
+  margin: 0;
 }
 
 .fallback-node-list {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
+  max-inline-size: 640px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .fallback-node-list button {
-  padding: 5px 12px;
+  min-block-size: 26px;
+  padding: 0 10px;
   border: 1px solid var(--color-line-strong);
-  border-radius: var(--radius-pill);
-  background: var(--color-surface);
-  color: var(--color-ink);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight);
+  color: var(--color-ink-secondary);
   font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.12s ease, color 0.12s ease, background-color 0.12s ease;
 }
 
+.fallback-node-list button:hover {
+  border-color: var(--color-line-hover);
+  background: var(--color-surface-muted);
+  color: var(--color-ink);
+}
+
+/* 加载 / 错误遮罩：克制的磨砂层 */
 .canvas-overlay {
   position: absolute;
   inset: 0;
@@ -763,66 +930,89 @@ onBeforeUnmount(() => {
   justify-items: center;
   gap: 10px;
   padding: 20px;
-  background: rgba(15, 23, 42, 0.42);
+  background: var(--color-surface-glass);
   backdrop-filter: blur(6px);
-  color: #ffffff;
-  font-size: 13.5px;
+  color: var(--color-muted);
+  font-size: 12.5px;
+  font-weight: 500;
   text-align: center;
 }
 
-.canvas-overlay.is-error button {
-  padding: 6px 16px;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: var(--color-brand-gradient);
-  color: #ffffff;
-  font-weight: 600;
+.canvas-overlay p {
+  margin: 0;
+  color: var(--color-ink-secondary);
 }
 
+.canvas-overlay.is-error button {
+  min-block-size: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--color-cta-bg);
+  box-shadow: var(--color-cta-shadow);
+  color: var(--color-cta-ink);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.canvas-overlay.is-error button:hover {
+  background: var(--color-cta-hover);
+}
+
+/* 右下角悬浮缩放工具条 */
 .canvas-toolbar {
   position: absolute;
-  inset-block-end: 14px;
-  inset-inline-end: 14px;
+  inset-block-end: 12px;
+  inset-inline-end: 12px;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px;
+  gap: 2px;
+  padding: 3px;
   border: 1px solid var(--color-line-strong);
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-panel);
   background: var(--color-surface-glass);
-  backdrop-filter: blur(12px);
-  box-shadow: var(--shadow-floating);
+  backdrop-filter: blur(12px) saturate(1.2);
+  box-shadow: var(--shadow-floating), var(--color-inner-highlight);
 }
 
 .canvas-toolbar button {
-  min-inline-size: 32px;
-  min-block-size: 30px;
-  padding: 0 9px;
+  min-inline-size: 28px;
+  min-block-size: 26px;
+  padding: 0 8px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 6px;
   background: transparent;
-  color: var(--color-ink);
-  font-size: 12.5px;
-  font-weight: 600;
+  color: var(--color-ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .canvas-toolbar button:hover {
-  background: var(--color-brand-soft);
-  color: var(--color-brand);
+  background: var(--color-rail-hover-bg);
+  color: var(--color-ink);
+}
+
+.canvas-toolbar button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--color-focus);
 }
 
 .mode-badge {
   position: absolute;
   inset-block-start: 12px;
-  inset-inline-start: 14px;
-  padding: 4px 10px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: var(--radius-pill);
-  background: rgba(9, 9, 15, 0.65);
-  color: rgba(244, 244, 248, 0.88);
+  inset-inline-start: 12px;
+  padding: 2px 8px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-glass);
+  backdrop-filter: blur(8px);
+  color: var(--color-muted);
+  font-family: var(--font-mono);
   font-size: 11px;
+  letter-spacing: 0.02em;
   pointer-events: none;
 }
 </style>

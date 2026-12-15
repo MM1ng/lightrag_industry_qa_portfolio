@@ -124,9 +124,14 @@ onMounted(load)
 </template>
 
 <style scoped>
+/* Issues 风格列表：单个面板 + 发丝线分隔的行 */
 .generation-list {
   display: grid;
-  gap: 12px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-panel);
+  background: var(--color-surface);
+  box-shadow: var(--color-inner-highlight), var(--shadow-panel);
+  overflow: hidden;
 }
 
 .generation {
@@ -134,11 +139,22 @@ onMounted(load)
   align-items: flex-start;
   justify-content: space-between;
   gap: 18px;
-  padding: 18px 20px;
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-panel);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-panel);
+  padding: 14px 16px;
+  transition: background-color 0.12s ease;
+}
+
+.generation + .generation {
+  border-top: 1px solid var(--color-line);
+}
+
+.generation:hover {
+  background: var(--color-hover-row);
+}
+
+.generation-list > .empty {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .generation-main {
@@ -153,48 +169,64 @@ onMounted(load)
   gap: 10px;
 }
 
+/* 代际 ID：等宽 */
 .generation-title strong {
-  font-size: 14.5px;
+  font-size: 13px;
+  font-weight: 500;
   color: var(--color-ink);
   overflow-wrap: anywhere;
 }
 
+/* 状态胶囊：小圆点 + 文字 */
 .gen-badge {
-  padding: 2px 8px;
-  border: 1px solid var(--color-line);
-  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-pill);
+  color: var(--color-ink-secondary);
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
-.gen-badge--success {
-  border-color: var(--color-success-border);
-  color: var(--color-success);
-  background: var(--color-success-soft);
+.gen-badge::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-subtle);
 }
 
-.gen-badge--primary {
-  border-color: var(--color-cobalt-border);
-  color: var(--color-cobalt);
-  background: var(--color-cobalt-soft);
+.gen-badge--success::before {
+  background: var(--color-success);
+}
+
+.gen-badge--primary::before {
+  background: var(--color-brand);
 }
 
 .gen-badge--danger {
   border-color: var(--color-danger-border);
   color: var(--color-danger);
-  background: var(--color-danger-soft);
+}
+
+.gen-badge--danger::before {
+  background: var(--color-danger);
 }
 
 .gen-meta {
   display: block;
-  margin-top: 5px;
-  color: var(--color-muted);
-  font-size: 12px;
+  margin-top: 4px;
+  color: var(--color-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
 }
 
 .gen-error {
   margin: 8px 0 0;
-  padding: 8px 10px;
+  padding: 7px 10px;
   border: 1px solid var(--color-danger-border);
   border-radius: var(--radius-control);
   background: var(--color-danger-soft);
@@ -206,7 +238,7 @@ onMounted(load)
 .diff {
   overflow: auto;
   margin-top: 16px;
-  padding: 16px;
+  padding: 14px 16px;
   border: 1px solid var(--color-code-border);
   border-radius: var(--radius-panel);
   background: var(--color-code-bg);
@@ -215,15 +247,32 @@ onMounted(load)
   line-height: 1.6;
 }
 
+/* 成功提示：中性底 + 绿色圆点 */
 .success {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0 0 14px;
-  padding: 12px 14px;
+  padding: 9px 12px;
   border: 1px solid var(--color-success-border);
   border-radius: var(--radius-control);
   background: var(--color-success-soft);
   color: var(--color-success);
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.success::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-success);
+}
+
+.error {
+  margin: 0 0 14px;
 }
 
 @media (max-width: 720px) {

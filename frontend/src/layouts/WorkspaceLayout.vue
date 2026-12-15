@@ -5,6 +5,7 @@ import { useSessionStore } from '../app/stores/session'
 import { ApiClient, ApiClientError, apiClient } from '../api/client'
 import AppStatusBadge from '../components/AppStatusBadge.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import CommandPalette from '../components/CommandPalette.vue'
 import { useI18n, type Locale } from '../i18n'
 import { getFocusableElements, trapTabKey } from '../utils/focus'
 
@@ -23,7 +24,8 @@ const confirmNewPassword = ref('')
 const passwordBusy = ref(false)
 const passwordError = ref('')
 const passwordSuccess = ref('')
-const theme = ref<'light' | 'dark'>('light')
+const theme = ref<'light' | 'dark'>('dark')
+const showCommandPalette = ref(false)
 const railRef = useTemplateRef<HTMLElement>('railRef')
 const mobileMenuBtn = useTemplateRef<HTMLButtonElement>('mobileMenuBtn')
 
@@ -59,7 +61,7 @@ function applyTheme(next: 'light' | 'dark') {
     document.documentElement.dataset.theme = next
   }
   try {
-    globalThis.localStorage?.setItem('ira-theme', next)
+    globalThis.localStorage?.setItem('ira-theme-v2', next)
   } catch {
     // 测试或隐私模式禁用本地存储时跳过持久化
   }
@@ -71,6 +73,18 @@ function toggleTheme() {
 
 function closeMobileNav() {
   showMobileNav.value = false
+}
+
+function handleGlobalShortcut(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k') {
+    event.preventDefault()
+    showCommandPalette.value = !showCommandPalette.value
+  }
+}
+
+function openCommandPalette() {
+  closeMobileNav()
+  showCommandPalette.value = true
 }
 
 function handleMobileNavKeydown(event: KeyboardEvent) {
@@ -115,12 +129,17 @@ watch(
 
 onMounted(() => {
   window.addEventListener('resize', handleWindowResize)
+  window.addEventListener('keydown', handleGlobalShortcut)
+  let initialTheme: 'light' | 'dark' = 'dark'
   try {
-    const saved = globalThis.localStorage?.getItem('ira-theme')
-    if (saved === 'dark' || saved === 'light') applyTheme(saved)
+    const saved = globalThis.localStorage?.getItem('ira-theme-v2')
+    if (saved === 'dark' || saved === 'light') initialTheme = saved
   } catch {
     // 忽略本地存储读取异常
   }
+  // 默认深色（Linear 曜石黑），用户选择过浅色时沿用
+  theme.value = initialTheme
+  if (typeof document !== 'undefined') document.documentElement.dataset.theme = initialTheme
   void loadReadiness()
   if (session.hasAdminAccess) {
     void verifyRestoredAdminSession()
@@ -130,6 +149,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleMobileNavKeydown)
   window.removeEventListener('resize', handleWindowResize)
+  window.removeEventListener('keydown', handleGlobalShortcut)
 })
 
 async function loadReadiness() {
@@ -279,9 +299,9 @@ function leaveAdmin() {
     >
       <div class="brand">
         <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
             <path d="M12 3 4.5 7.5v9L12 21l7.5-4.5v-9L12 3Z" />
-            <circle cx="12" cy="12" r="2.6" />
+            <path d="M4.5 7.5 12 12l7.5-4.5M12 12v9" />
           </svg>
         </span>
         <div class="brand-copy">
@@ -408,11 +428,21 @@ function leaveAdmin() {
           </button>
           <div class="context">
             <span class="context-tag mono">{{ isAdminPage ? t('topbar.adminTag') : t('topbar.studioTag') }}</span>
+            <span class="context-sep" aria-hidden="true">/</span>
             <span class="context-title">{{ pageTitle }}</span>
           </div>
         </div>
 
         <div class="topbar-tools">
+          <button type="button" class="cmdk-trigger" :aria-label="t('cmd.trigger')" @click="openCommandPalette">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+            </svg>
+            <span class="cmdk-trigger-label">{{ t('cmd.trigger') }}</span>
+            <kbd class="mono">Ctrl K</kbd>
+          </button>
+
           <button
             v-if="route.path === '/chat' && session.messages.length"
             type="button"
@@ -502,6 +532,13 @@ function leaveAdmin() {
       @cancel="showClearDialog = false"
       @confirm="showClearDialog = false; session.clearChat()"
     />
+    <CommandPalette
+      :open="showCommandPalette"
+      :theme="theme"
+      @close="showCommandPalette = false"
+      @toggle-theme="toggleTheme"
+      @clear-chat="clearChat"
+    />
 
     <Teleport to="body">
       <div
@@ -571,11 +608,11 @@ function leaveAdmin() {
 .workspace-shell {
   min-height: 100vh;
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-columns: 224px minmax(0, 1fr);
   background: var(--color-canvas);
 }
 
-/* 清爽磨砂 AI Studio 侧栏 */
+/* Linear 紧凑侧栏 */
 .rail {
   position: sticky;
   top: 0;
@@ -583,11 +620,11 @@ function leaveAdmin() {
   z-index: 20;
   display: flex;
   flex-direction: column;
-  padding: 16px 12px 14px;
+  padding: 12px 10px 12px;
   border-right: 1px solid var(--color-rail-border);
   background: var(--color-rail-bg);
   color: var(--color-rail-ink);
-  transition: background-color 0.2s ease, border-color 0.2s ease;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
 }
 
 .rail:focus {
@@ -597,27 +634,27 @@ function leaveAdmin() {
 .brand {
   display: flex;
   align-items: center;
-  gap: 11px;
-  padding: 4px 8px 16px;
-  margin-bottom: 10px;
-  border-bottom: 1px solid var(--color-rail-border);
+  gap: 10px;
+  padding: 4px 8px 14px;
+  margin-bottom: 8px;
 }
 
 .brand-mark {
   display: grid;
   place-items: center;
   flex: none;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  background: var(--color-brand-gradient);
-  box-shadow: var(--color-brand-glow);
-  color: #ffffff;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 7px;
+  background: linear-gradient(180deg, var(--color-surface-muted), var(--color-surface));
+  box-shadow: var(--color-inner-highlight);
+  color: var(--color-ink);
 }
 
 .brand-mark svg {
-  width: 19px;
-  height: 19px;
+  width: 16px;
+  height: 16px;
 }
 
 .brand-copy {
@@ -626,36 +663,33 @@ function leaveAdmin() {
 
 .brand strong {
   display: block;
-  font-size: 15.5px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--color-ink);
 }
 
 .brand small {
   display: block;
-  margin-top: 2px;
+  margin-top: 1px;
   color: var(--color-rail-muted);
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.1em;
 }
 
 nav {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 1px;
   overflow-y: auto;
 }
 
 .nav-label {
-  margin: 6px 10px 4px;
+  margin: 10px 10px 4px;
   color: var(--color-rail-muted);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .nav-label--admin {
@@ -666,27 +700,28 @@ nav {
 nav a,
 .theme-toggle,
 .admin-entry {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-height: 38px;
-  padding: 0 11px;
+  gap: 9px;
+  min-height: 32px;
+  padding: 0 10px;
   border: 1px solid transparent;
   border-radius: var(--radius-control);
   color: var(--color-rail-ink);
   background: transparent;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
   text-decoration: none;
   text-align: left;
-  transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
 .nav-icon {
   flex: none;
-  width: 16px;
-  height: 16px;
-  opacity: 0.78;
+  width: 15px;
+  height: 15px;
+  opacity: 0.85;
 }
 
 nav a:hover,
@@ -696,10 +731,9 @@ nav a:hover,
 }
 
 nav a.router-link-active {
-  border-color: var(--color-brand-border);
   background: var(--color-rail-active-bg);
   color: var(--color-rail-active-ink);
-  font-weight: 600;
+  box-shadow: var(--color-inner-highlight);
 }
 
 nav a.router-link-active .nav-icon {
@@ -709,9 +743,9 @@ nav a.router-link-active .nav-icon {
 
 .rail-footer {
   display: grid;
-  gap: 6px;
+  gap: 2px;
   margin-top: auto;
-  padding-top: 12px;
+  padding-top: 10px;
   border-top: 1px solid var(--color-rail-border);
 }
 
@@ -721,23 +755,28 @@ nav a.router-link-active .nav-icon {
 }
 
 .admin-entry {
-  border-color: var(--color-line);
-  background: var(--color-surface);
-  color: var(--color-rail-admin);
-  font-weight: 600;
+  color: var(--color-rail-ink);
 }
 
 .admin-entry:hover {
-  border-color: var(--color-brand-border);
-  background: var(--color-brand-soft);
-  color: var(--color-brand);
+  background: var(--color-rail-hover-bg);
+  color: var(--color-ink);
 }
 
 .admin-entry--secondary {
-  color: var(--color-ink-secondary);
-  font-weight: 500;
+  color: var(--color-rail-ink);
 }
 
+.rail-footer small {
+  display: block;
+  margin: 8px 10px 0;
+  color: var(--color-rail-ink);
+  opacity: 0.8;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+/* 管理员密码弹窗 */
 .pwd-backdrop {
   position: fixed;
   inset: 0;
@@ -746,67 +785,68 @@ nav a.router-link-active .nav-icon {
   place-items: center;
   padding: 20px;
   background: var(--color-backdrop);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
 }
 
 .pwd-dialog {
-  width: min(440px, 100%);
-  padding: 26px;
+  width: min(420px, 100%);
+  padding: 22px;
   border: 1px solid var(--color-line-strong);
-  border-radius: 20px;
-  background: var(--color-surface);
-  box-shadow: var(--shadow-overlay);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight), var(--shadow-overlay);
 }
 
 .pwd-kicker {
   margin: 0 0 8px;
-  color: var(--color-brand);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  color: var(--color-muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.1em;
 }
 
 .pwd-dialog h2 {
-  margin: 0 0 8px;
-  font-size: 18px;
-  font-weight: 700;
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--color-ink);
 }
 
 .pwd-desc {
   margin: 0 0 16px;
-  color: var(--color-ink-secondary);
+  color: var(--color-muted);
   font-size: 13px;
   line-height: 1.6;
 }
 
 .pwd-form {
   display: grid;
-  gap: 10px;
+  gap: 8px;
 }
 
 .pwd-form label {
-  color: var(--color-ink);
-  font-size: 12.5px;
-  font-weight: 600;
+  margin-top: 4px;
+  color: var(--color-ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .pwd-form input {
   width: 100%;
-  min-height: 38px;
-  padding: 0 12px;
+  min-height: 36px;
+  padding: 0 11px;
   border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-control);
-  background: var(--color-surface-subtle);
+  background: var(--color-surface);
   color: var(--color-ink);
-  font-size: 13.5px;
+  font-size: 13px;
 }
 
 .pwd-form input:focus {
   outline: none;
-  border-color: var(--color-brand);
-  background: var(--color-surface);
+  border-color: var(--color-brand-border);
   box-shadow: 0 0 0 3px var(--color-focus);
 }
 
@@ -815,7 +855,7 @@ nav a.router-link-active .nav-icon {
   padding: 8px 10px;
   border-radius: var(--radius-control);
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .pwd-alert--error {
@@ -825,25 +865,25 @@ nav a.router-link-active .nav-icon {
 }
 
 .pwd-alert--ok {
-  border: 1px solid var(--color-brand-border);
-  background: var(--color-brand-soft);
-  color: var(--color-brand);
+  border: 1px solid var(--color-success-border);
+  background: var(--color-success-soft);
+  color: var(--color-success);
 }
 
 .pwd-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
-  margin-top: 10px;
+  gap: 8px;
+  margin-top: 12px;
 }
 
 .pwd-btn {
-  min-height: 36px;
-  padding: 0 16px;
+  min-height: 32px;
+  padding: 0 14px;
   border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-control);
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 12.5px;
+  font-weight: 500;
 }
 
 .pwd-btn--quiet {
@@ -851,21 +891,24 @@ nav a.router-link-active .nav-icon {
   background: var(--color-surface);
 }
 
+.pwd-btn--quiet:hover {
+  border-color: var(--color-line-hover);
+  color: var(--color-ink);
+}
+
 .pwd-btn--primary {
   border: 0;
-  color: #ffffff;
-  background: var(--color-brand-gradient);
-  box-shadow: var(--color-brand-glow);
+  color: var(--color-cta-ink);
+  background: var(--color-cta-bg);
+  box-shadow: var(--color-cta-shadow);
+  font-weight: 600;
 }
 
-.rail-footer small {
-  display: block;
-  margin: 4px 8px 0;
-  color: var(--color-rail-muted);
-  font-size: 10.5px;
+.pwd-btn--primary:hover:enabled {
+  background: var(--color-cta-hover);
 }
 
-/* 主内容区与 56px 单行毛玻璃顶部栏 */
+/* 主内容区与 52px 发丝线顶部栏 */
 .main-column {
   min-width: 0;
   display: flex;
@@ -876,16 +919,16 @@ nav a.router-link-active .nav-icon {
   position: sticky;
   top: 0;
   z-index: 10;
-  min-height: 56px;
+  min-height: 52px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px clamp(16px, 3vw, 28px);
+  padding: 8px clamp(14px, 2.4vw, 24px);
   border-bottom: 1px solid var(--color-line);
   background: var(--color-surface-glass);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
 }
 
 .topbar-left {
@@ -904,19 +947,20 @@ nav a.router-link-active .nav-icon {
 
 .context-tag {
   flex: none;
-  padding: 2px 7px;
-  border: 1px solid var(--color-brand-border);
-  border-radius: var(--radius-pill);
-  background: var(--color-brand-soft);
-  color: var(--color-brand);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  color: var(--color-muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+}
+
+.context-sep {
+  color: var(--color-subtle);
+  font-size: 13px;
 }
 
 .context-title {
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
   color: var(--color-ink);
   white-space: nowrap;
   overflow: hidden;
@@ -926,21 +970,57 @@ nav a.router-link-active .nav-icon {
 .topbar-tools {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
+/* Ctrl K 命令面板触发器 */
+.cmdk-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 0 6px 0 10px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-control);
+  color: var(--color-muted);
+  background: var(--color-surface);
+  box-shadow: var(--color-inner-highlight);
+  font-size: 12px;
+  white-space: nowrap;
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+
+.cmdk-trigger:hover {
+  border-color: var(--color-line-hover);
+  color: var(--color-ink);
+}
+
+.cmdk-trigger svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cmdk-trigger kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 4px;
+  color: var(--color-muted);
+  background: var(--color-surface-subtle);
+  font-size: 10px;
+}
+
 .clear-session {
-  min-height: 32px;
-  padding: 0 11px;
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-pill);
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-control);
   color: var(--color-muted);
   background: var(--color-surface);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   white-space: nowrap;
-  transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+  transition: color 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
 }
 
 .clear-session:hover {
@@ -949,46 +1029,47 @@ nav a.router-link-active .nav-icon {
   color: var(--color-danger);
 }
 
-/* 精致胶囊式手册选择器 */
+/* 精密知识库 / 语言选择器 */
 .kb-picker {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
-  min-height: 34px;
-  padding: 0 11px;
+  min-height: 30px;
+  padding: 0 9px;
   border: 1px solid var(--color-line-strong);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-control);
   background: var(--color-surface);
+  box-shadow: var(--color-inner-highlight);
   cursor: pointer;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
 .kb-picker--disabled {
-  opacity: 0.6;
+  opacity: 0.55;
   cursor: not-allowed;
 }
 
-.kb-picker:hover:not(.kb-picker--disabled),
-.kb-picker:focus-within {
-  border-color: var(--color-brand-border);
+.kb-picker:hover:not(.kb-picker--disabled) {
+  border-color: var(--color-line-hover);
 }
 
 .kb-picker:focus-within {
+  border-color: var(--color-brand-border);
   box-shadow: 0 0 0 3px var(--color-focus);
 }
 
 .picker-icon {
   flex: none;
-  width: 14px;
-  height: 14px;
-  color: var(--color-brand);
+  width: 13px;
+  height: 13px;
+  color: var(--color-muted);
 }
 
 .picker-label {
   color: var(--color-muted);
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: 400;
   white-space: nowrap;
 }
 
@@ -996,7 +1077,7 @@ nav a.router-link-active .nav-icon {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
   padding: 2px 0;
 }
@@ -1004,8 +1085,8 @@ nav a.router-link-active .nav-icon {
 .picker-value {
   max-width: 190px;
   color: var(--color-ink);
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   line-height: 1.25;
   white-space: nowrap;
   overflow: hidden;
@@ -1014,9 +1095,9 @@ nav a.router-link-active .nav-icon {
 
 .picker-chevron {
   flex: none;
-  width: 14px;
-  height: 14px;
-  color: var(--color-muted);
+  width: 13px;
+  height: 13px;
+  color: var(--color-subtle);
   pointer-events: none;
 }
 
@@ -1038,23 +1119,24 @@ nav a.router-link-active .nav-icon {
 }
 
 .retry-status {
-  min-height: 32px;
-  padding: 0 12px;
-  border: 1px solid var(--color-brand-border);
-  border-radius: var(--radius-pill);
-  color: var(--color-brand);
-  background: var(--color-brand-soft);
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-control);
+  color: var(--color-ink-secondary);
+  background: var(--color-surface);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .retry-status:hover {
-  background: var(--color-brand-soft-hover);
+  border-color: var(--color-line-hover);
+  color: var(--color-ink);
 }
 
 .page-content {
   flex: 1;
-  padding: 26px clamp(16px, 3vw, 32px) 52px;
+  padding: 24px clamp(16px, 3vw, 32px) 52px;
 }
 
 .page-content--chat {
@@ -1068,6 +1150,12 @@ nav a.router-link-active .nav-icon {
   display: none;
 }
 
+@media (max-width: 1180px) {
+  .cmdk-trigger-label {
+    display: none;
+  }
+}
+
 @media (max-width: 900px) {
   .workspace-shell {
     display: block;
@@ -1076,10 +1164,10 @@ nav a.router-link-active .nav-icon {
   .rail {
     position: fixed;
     left: 0;
-    width: 256px;
+    width: 248px;
     visibility: hidden;
     transform: translateX(-100%);
-    transition: transform 0.22s ease, visibility 0s linear 0.22s;
+    transition: transform 0.2s ease, visibility 0s linear 0.2s;
     box-shadow: var(--shadow-overlay);
   }
 
@@ -1087,7 +1175,7 @@ nav a.router-link-active .nav-icon {
     visibility: visible;
     transform: translateX(0);
     /* 打开时不延迟 visibility，确保抽屉内控件在首个微任务即可接收焦点 */
-    transition: transform 0.22s ease, visibility 0s;
+    transition: transform 0.2s ease, visibility 0s;
   }
 
   .mobile-backdrop {
@@ -1102,8 +1190,8 @@ nav a.router-link-active .nav-icon {
   .mobile-menu {
     display: inline-grid;
     place-items: center;
-    width: 36px;
-    height: 36px;
+    width: 32px;
+    height: 32px;
     border: 1px solid var(--color-line-strong);
     border-radius: var(--radius-control);
     color: var(--color-ink);
@@ -1111,15 +1199,16 @@ nav a.router-link-active .nav-icon {
   }
 
   .mobile-menu svg {
-    width: 18px;
-    height: 18px;
+    width: 16px;
+    height: 16px;
   }
 }
 
 @media (max-width: 640px) {
   .topbar-tools .status-badge,
   .picker-icon,
-  .context {
+  .context,
+  .cmdk-trigger {
     display: none;
   }
 
@@ -1137,7 +1226,7 @@ nav a.router-link-active .nav-icon {
   }
 
   .kb-picker {
-    padding: 0 9px;
+    padding: 0 8px;
   }
 
   .picker-value {

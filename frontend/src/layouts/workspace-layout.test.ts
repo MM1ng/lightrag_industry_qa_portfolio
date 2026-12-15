@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { nextTick } from 'vue'
@@ -40,6 +40,9 @@ beforeEach(() => {
 afterEach(() => {
   document.body.innerHTML = ''
 })
+
+// 每个用例结束后卸载布局，避免残留的全局 Ctrl+K 监听器串到后续用例
+enableAutoUnmount(afterEach)
 
 describe('WorkspaceLayout mobile drawer focus and picker label', () => {
   it('traps keyboard focus inside mobile nav drawer, sets inert on main, and restores focus to toggle button', async () => {
@@ -150,6 +153,41 @@ describe('WorkspaceLayout mobile drawer focus and picker label', () => {
     expect(wrapper.text()).toContain('Knowledge Graph')
     expect(wrapper.text()).toContain('Knowledge Base')
     expect(wrapper.text()).toContain('API Ready')
-    expect(wrapper.text()).toContain('Dark Mode')
+    // 默认深色主题，因此侧栏按钮提示切换到浅色
+    expect(wrapper.text()).toContain('Light Mode')
+  })
+
+  it('defaults to the dark theme and toggles the Ctrl+K command palette', async () => {
+    globalThis.localStorage?.removeItem('ira-theme-v2')
+    const router = createTestRouter()
+    await router.push('/chat')
+    await router.isReady()
+
+    const wrapper = mount(WorkspaceLayout, {
+      global: { plugins: [router] },
+      attachTo: document.body,
+    })
+
+    await vi.waitFor(() => expect(wrapper.text()).toContain('API'))
+    expect(document.documentElement.dataset.theme).toBe('dark')
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true }))
+    await nextTick()
+    await nextTick()
+    const palette = document.querySelector('.cmdk') as HTMLElement | null
+    expect(palette).not.toBeNull()
+
+    const input = document.querySelector('.cmdk-input') as HTMLInputElement
+    input.value = 'graph'
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+    const items = Array.from(document.querySelectorAll('.cmdk-item'))
+    expect(items.length).toBeGreaterThan(0)
+    expect(items.every((item) => /graph|图谱/i.test(item.textContent ?? ''))).toBe(true)
+
+    palette!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(document.querySelector('.cmdk')).toBeNull()
+    wrapper.unmount()
   })
 })

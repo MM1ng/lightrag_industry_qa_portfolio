@@ -2,8 +2,11 @@
 import { computed, shallowRef, watch } from 'vue'
 import { translateGraphType, useI18n } from '../../i18n'
 import type { GraphExploreEdge, GraphExploreNode } from '../../types/api'
+import { resolveGraphNodeColor, useGraphThemeIsDark } from './GraphCanvas.vue'
 
 const { t } = useI18n()
+// 类型圆点与画布共用主题调色板
+const isDarkTheme = useGraphThemeIsDark()
 
 const props = defineProps<{
   nodes: GraphExploreNode[]
@@ -168,12 +171,12 @@ function toggleEdgeSort(key: 'weight' | 'source' | 'label') {
         <tbody>
           <tr v-for="node in pagedNodes" :key="node.id">
             <td class="primary-cell">
-              <span class="dot" :style="{ backgroundColor: node.color || '#6E29F6' }" />
+              <span class="dot" :style="{ backgroundColor: resolveGraphNodeColor(node.color, node.type, isDarkTheme) }" />
               <span>{{ node.label }}</span>
             </td>
             <td><span class="type-pill">{{ translateGraphType(node.type) }}</span></td>
-            <td class="num">{{ node.degree }}</td>
-            <td class="desc-cell">{{ node.description || '—' }}</td>
+            <td class="num mono">{{ node.degree }}</td>
+            <td class="desc-cell" :title="node.description || undefined">{{ node.description || '—' }}</td>
             <td class="actions">
               <button type="button" class="locate-btn" @click="emit('locate-node', node.id)">
                 {{ t('graph.locateNode') }}
@@ -214,8 +217,8 @@ function toggleEdgeSort(key: 'weight' | 'source' | 'label') {
             <td class="primary-cell">{{ nodeLabelMap.get(edge.source) || edge.source }}</td>
             <td><span class="rel-pill">{{ edge.label }}</span></td>
             <td class="primary-cell">{{ nodeLabelMap.get(edge.target) || edge.target }}</td>
-            <td class="num">{{ edge.weight }}</td>
-            <td class="desc-cell">{{ edge.description || '—' }}</td>
+            <td class="num mono">{{ edge.weight }}</td>
+            <td class="desc-cell" :title="edge.description || undefined">{{ edge.description || '—' }}</td>
             <td class="actions">
               <button type="button" class="locate-btn" @click="emit('locate-edge', edge.id)">
                 {{ t('graph.locateEdge') }}
@@ -242,6 +245,7 @@ function toggleEdgeSort(key: 'weight' | 'source' | 'label') {
 </template>
 
 <style scoped>
+/* Linear Issues 列表风格数据表 */
 .graph-tables {
   display: grid;
   background: var(--color-surface);
@@ -252,83 +256,121 @@ function toggleEdgeSort(key: 'weight' | 'source' | 'label') {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 12px clamp(16px, 2.2vw, 22px);
+  gap: 8px;
+  padding: 8px 10px;
   border-block-end: 1px solid var(--color-line);
+}
+
+/* segmented control */
+.table-tabs {
+  display: inline-flex;
+  gap: 1px;
+  padding: 2px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-control);
   background: var(--color-surface-subtle);
 }
 
-.table-tabs {
-  display: inline-flex;
-  padding: 3px;
-  border: 1px solid var(--color-line-strong);
-  border-radius: var(--radius-control);
-  background: var(--color-surface);
-}
-
 .table-tabs button {
-  min-block-size: 30px;
-  padding: 0 13px;
-  border: 0;
-  border-radius: 7px;
+  min-block-size: 24px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 5px;
   background: transparent;
   color: var(--color-muted);
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.table-tabs button:hover {
+  color: var(--color-ink-secondary);
 }
 
 .table-tabs button.active {
-  background: var(--color-brand-gradient);
-  color: #ffffff;
+  border-color: var(--color-line-strong);
+  background: var(--color-surface-muted);
+  box-shadow: var(--color-inner-highlight);
+  color: var(--color-ink);
 }
 
 .table-filter {
-  flex: 1 1 240px;
-  max-inline-size: 360px;
-  min-block-size: 34px;
-  padding: 0 12px;
-  border: 1px solid var(--color-line-strong);
+  flex: 1 1 220px;
+  max-inline-size: 320px;
+  min-block-size: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--color-line);
   border-radius: var(--radius-control);
-  background: var(--color-surface);
+  background: var(--color-surface-subtle);
   color: var(--color-ink);
-  font-size: 13px;
+  font-size: 12.5px;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.table-filter::placeholder {
+  color: var(--color-subtle);
+}
+
+.table-filter:hover {
+  border-color: var(--color-line-strong);
+}
+
+.table-filter:focus {
+  outline: none;
+  border-color: var(--color-brand-border);
+  box-shadow: 0 0 0 2px var(--color-focus);
 }
 
 .table-scroll {
-  max-block-size: clamp(400px, 56vh, 660px);
+  max-block-size: clamp(400px, 58vh, 680px);
   overflow: auto;
 }
 
 .data-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
+/* 表头：小号大写灰字 */
 .data-table thead th {
   position: sticky;
   top: 0;
   z-index: 1;
-  padding: 10px 14px;
+  block-size: 32px;
+  padding: 0 12px;
   border-block-end: 1px solid var(--color-line);
-  background: var(--color-surface-subtle);
+  background: var(--color-surface);
   text-align: left;
-  color: var(--color-muted);
-  font-size: 12px;
-  font-weight: 700;
+  color: var(--color-subtle);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
   white-space: nowrap;
 }
 
+/* 紧凑行：约 38px */
 .data-table tbody td {
-  padding: 10px 14px;
+  block-size: 38px;
+  padding: 0 12px;
   border-block-end: 1px solid var(--color-line);
   color: var(--color-ink-secondary);
-  vertical-align: top;
+  vertical-align: middle;
+}
+
+.data-table tbody tr {
+  transition: background-color 0.1s ease;
 }
 
 .data-table tbody tr:hover {
-  background: var(--color-hover-row);
+  background: var(--color-rail-hover-bg);
+}
+
+.data-table tbody tr:last-child td {
+  border-block-end: 0;
 }
 
 .sort-btn {
@@ -337,52 +379,80 @@ function toggleEdgeSort(key: 'weight' | 'source' | 'label') {
   background: transparent;
   color: inherit;
   font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
   cursor: pointer;
 }
 
+.sort-btn:hover {
+  color: var(--color-ink-secondary);
+}
+
+.sort-btn:focus-visible,
+.table-tabs button:focus-visible,
+.locate-btn:focus-visible,
+.page-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--color-focus);
+}
+
 .primary-cell {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 600;
+  max-inline-size: 280px;
+  overflow: hidden;
   color: var(--color-ink);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dot {
-  flex: none;
-  inline-size: 9px;
-  block-size: 9px;
+  display: inline-block;
+  inline-size: 7px;
+  block-size: 7px;
+  margin-inline-end: 8px;
   border-radius: 50%;
+  vertical-align: 1px;
 }
 
 .type-pill,
 .rel-pill {
-  display: inline-block;
-  padding: 2px 9px;
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 20px;
+  padding: 0 7px;
   border: 1px solid var(--color-line);
   border-radius: var(--radius-pill);
-  background: var(--color-surface-subtle);
-  color: var(--color-ink-secondary);
-  font-size: 12px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 11.5px;
+  font-weight: 500;
   white-space: nowrap;
 }
 
 .rel-pill {
-  border-color: var(--color-brand-border);
-  background: var(--color-brand-soft);
-  color: var(--color-brand);
+  border-color: var(--color-line-strong);
+  color: var(--color-ink-secondary);
 }
 
 .desc-cell {
   max-inline-size: 420px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  color: var(--color-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .num {
   text-align: right;
+  font-family: var(--font-mono);
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+th.num {
+  font-family: inherit;
+  font-size: 11px;
 }
 
 .actions {
@@ -391,56 +461,71 @@ function toggleEdgeSort(key: 'weight' | 'source' | 'label') {
 }
 
 .locate-btn {
-  padding: 4px 10px;
-  border: 1px solid var(--color-brand-border);
-  border-radius: var(--radius-pill);
-  background: var(--color-brand-soft);
-  color: var(--color-brand);
+  min-block-size: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-muted);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.data-table tbody tr:hover .locate-btn {
+  border-color: var(--color-line-strong);
+  color: var(--color-ink-secondary);
 }
 
 .locate-btn:hover {
-  background: var(--color-brand-soft-hover);
+  border-color: var(--color-line-hover) !important;
+  background: var(--color-surface-muted);
+  color: var(--color-ink) !important;
 }
 
 .empty-row {
-  padding: 28px !important;
+  block-size: 120px !important;
   text-align: center;
-  color: var(--color-muted);
+  color: var(--color-muted) !important;
 }
 
 .tables-pagination {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 10px;
-  padding: 10px clamp(16px, 2.2vw, 22px);
+  gap: 8px;
+  padding: 8px 10px;
   border-block-start: 1px solid var(--color-line);
-  background: var(--color-surface-subtle);
 }
 
 .page-meta {
   color: var(--color-muted);
-  font-size: 12.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
 .page-btn {
-  min-block-size: 30px;
-  padding: 0 12px;
+  min-block-size: 28px;
+  padding: 0 10px;
   border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-control);
-  background: var(--color-surface);
-  color: var(--color-ink);
-  font-size: 12.5px;
-  font-weight: 600;
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight);
+  color: var(--color-ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+
+.page-btn:hover:not(:disabled) {
+  border-color: var(--color-line-hover);
+  color: var(--color-ink);
 }
 
 .page-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.4;
   cursor: not-allowed;
 }
 </style>

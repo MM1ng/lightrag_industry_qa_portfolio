@@ -91,7 +91,7 @@ onMounted(load)
 
           <p class="generation-note">
             <span class="mono">Active Generation</span>
-            <strong class="mono">{{ details[kb.id]?.active_vector_generation || t('adminKb.genUnset') }}</strong>
+            <strong class="mono" :title="details[kb.id]?.active_vector_generation || undefined">{{ details[kb.id]?.active_vector_generation || t('adminKb.genUnset') }}</strong>
           </p>
         </div>
 
@@ -115,169 +115,204 @@ onMounted(load)
 </template>
 
 <style scoped>
+/* 知识库卡片网格：细边框卡片 + 顶部微高光 */
 .kb-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(296px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
 }
 
 .kb-card {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 16px;
-  padding: 20px;
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-panel);
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-card);
   background: var(--color-surface);
-  box-shadow: var(--shadow-panel);
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+  box-shadow: var(--color-inner-highlight);
+  transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 
 .kb-card:hover {
-  border-color: var(--color-brand-border);
-  transform: translateY(-2px);
+  border-color: var(--color-line-hover);
+  background: var(--color-surface-elevated);
 }
 
+/* 当前选中：品牌描边，克制不发光 */
 .kb-card.active {
-  border-color: var(--color-brand);
-  box-shadow: 0 0 0 3px var(--color-focus), var(--shadow-panel);
+  border-color: var(--color-brand-border);
+  box-shadow: var(--color-inner-highlight), 0 0 0 1px var(--color-brand-border);
 }
 
 .card-body {
   display: grid;
-  gap: 14px;
+  gap: 12px;
 }
 
 .card-top {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  font-size: 12px;
+  gap: 6px;
+  font-size: 11.5px;
 }
 
-.status {
-  padding: 2px 9px;
-  border: 1px solid var(--color-amber-border);
-  border-radius: var(--radius-pill);
-  color: var(--color-amber);
-  background: var(--color-amber-soft);
-  font-weight: 600;
-}
-
-.status--ready {
-  border-color: var(--color-success-border);
-  color: var(--color-success);
-  background: var(--color-success-soft);
-}
-
+/* 状态胶囊：小圆点 + 文字 */
+.status,
 .active-label {
-  padding: 2px 9px;
-  border: 1px solid var(--color-brand-border);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-pill);
-  color: var(--color-brand);
-  background: var(--color-brand-soft);
-  font-weight: 600;
+  color: var(--color-ink-secondary);
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.status::before,
+.active-label::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-amber);
+}
+
+.status--ready::before {
+  background: var(--color-success);
+}
+
+.active-label::before {
+  background: var(--color-brand);
 }
 
 .kb-id {
   margin-left: auto;
-  color: var(--color-muted);
+  color: var(--color-subtle);
   font-size: 11px;
 }
 
 h2 {
   margin: 0;
-  font-size: 17px;
-  font-weight: 700;
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--color-ink);
   overflow-wrap: anywhere;
 }
 
 .kb-desc {
   margin: 4px 0 0;
-  min-height: 38px;
+  min-height: 36px;
   color: var(--color-muted);
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
+/* 指标：三列等宽数字，左对齐，发丝线分隔 */
 .metrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  padding: 11px;
   border: 1px solid var(--color-line);
   border-radius: var(--radius-control);
   background: var(--color-surface-subtle);
-  text-align: center;
+}
+
+.metrics > div {
+  padding: 8px 10px;
+}
+
+.metrics > div + div {
+  border-left: 1px solid var(--color-line);
 }
 
 .metrics b {
   display: block;
   color: var(--color-ink);
-  font-size: 17px;
+  font-size: 16px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
 }
 
 .metrics span {
   display: block;
-  margin-top: 2px;
+  margin-top: 1px;
   color: var(--color-muted);
   font-size: 11px;
 }
 
 .generation-note {
-  display: grid;
-  gap: 3px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
   margin: 0;
-  padding: 9px 12px;
-  border: 1px solid var(--color-brand-border);
-  border-radius: var(--radius-control);
-  background: var(--color-brand-soft);
+  padding: 0;
+  font-size: 11.5px;
 }
 
 .generation-note span {
-  color: var(--color-brand);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  flex: none;
+  color: var(--color-subtle);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
 }
 
 .generation-note strong {
-  color: var(--color-ink);
+  min-width: 0;
+  color: var(--color-ink-secondary);
   font-size: 11.5px;
-  overflow-wrap: anywhere;
+  font-weight: 500;
+  text-align: right;
+  /* 代际哈希单行省略，完整值见悬停提示，避免换行后只剩 1 个字符 */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .card-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-line);
 }
 
 .card-actions > * {
-  flex: 1 1 115px;
+  flex: 1 1 110px;
 }
 
+/* 高对比反色主操作 */
 .browse {
   display: inline-grid;
   place-items: center;
-  min-height: 38px;
+  min-height: 32px;
   padding: 0 12px;
   border: 0;
   border-radius: var(--radius-control);
-  color: #ffffff;
-  background: var(--color-brand-gradient);
-  box-shadow: var(--color-brand-glow);
+  color: var(--color-cta-ink);
+  background: var(--color-cta-bg);
+  box-shadow: var(--color-cta-shadow);
   text-decoration: none;
-  font-size: 13px;
-  font-weight: 600;
-  transition: filter 0.15s ease;
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background-color 0.14s ease;
 }
 
 .browse:hover {
-  filter: brightness(1.06);
+  background: var(--color-cta-hover);
+}
+
+.card-actions .select {
+  min-height: 32px;
 }
 </style>

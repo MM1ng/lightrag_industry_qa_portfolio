@@ -31,24 +31,24 @@ const xfusionGroups = {
       title: '规格与选型',
       code: 'SPEC & CONFIG',
       questions: [
-        'FusionServer 2288H V7 与 5288 V7 在存储扩展和定位上有什么区别？',
-        'FusionServer G8600 V7 支持哪些 GPU 型号与供电规格？',
+        'FusionServer 2288H V7 最多支持几张双宽 GPU 卡？',
+        'FusionServer 2288H V7 与 5288 V7 的硬盘配置有什么区别？',
       ],
     },
     {
       title: '液冷与融合',
       code: 'LIQUID & HCI',
       questions: [
-        '液冷方案对数据中心散热和可靠性有哪些设计要求？',
-        'FusionOne HCI 超融合架构包含哪些核心组件？',
+        'CH121L V5 液冷计算节点采用什么散热方式？',
+        'FusionOne Compute 虚拟化解决方案有哪些核心特点？',
       ],
     },
     {
       title: '管理与运维',
       code: 'MANAGEMENT',
       questions: [
-        'iBMC 智能管理系统提供哪些带外管理与故障诊断功能？',
-        'FusionDirector 如何实现集群级服务器智能运维？',
+        'iBMC 支持哪些带外管理接口与协议？',
+        'FusionDirector 提供哪些智能运维功能？',
       ],
     },
   ],
@@ -57,24 +57,24 @@ const xfusionGroups = {
       title: 'Specs & Sizing',
       code: 'SPEC & CONFIG',
       questions: [
-        'What are the storage expansion and positioning differences between FusionServer 2288H V7 and 5288 V7?',
-        'Which GPU models and power supply specs does FusionServer G8600 V7 support?',
+        'What is the maximum number of dual-width GPU cards supported by FusionServer 2288H V7?',
+        'How do the drive configurations of FusionServer 2288H V7 and 5288 V7 differ?',
       ],
     },
     {
       title: 'Liquid Cooling & HCI',
       code: 'LIQUID & HCI',
       questions: [
-        'What thermal and reliability design requirements apply to cold-plate liquid cooling servers?',
-        'What core components make up the FusionOne HCI architecture?',
+        'What cooling method does the CH121L V5 liquid-cooled compute node use?',
+        'What are the core features of the FusionOne Compute virtualization solution?',
       ],
     },
     {
       title: 'Management & Ops',
       code: 'MANAGEMENT',
       questions: [
-        'What out-of-band management and fault diagnosis capabilities does iBMC provide?',
-        'How does FusionDirector enable intelligent cluster-level server operations?',
+        'Which out-of-band management interfaces and protocols does iBMC support?',
+        'What intelligent O&M functions does FusionDirector provide?',
       ],
     },
   ],
@@ -96,13 +96,26 @@ const genericGroups = {
 const groups = computed(() => {
   const name = activeKbName.value
   const lang = isEnglish.value ? 'en' : 'zh'
-  if (/(超聚变|xfusion|fusion|服务器|算力|白皮书)/i.test(name)) return xfusionGroups[lang]
+  if (isXfusionKb(name)) return xfusionGroups[lang]
   if (!name || name === 'KB' || /(泵|pump|2196|desmi|summit)/i.test(name)) return pumpGroups[lang]
   return genericGroups[lang]
+})
+
+function isXfusionKb(name: string) {
+  return /(超聚变|xfusion|fusion|服务器|算力|白皮书)/i.test(name)
+}
+
+// 拒答演示：知识库中不存在的型号，用于展示“证据不足主动拒答”
+const refusalDemo = computed(() => {
+  if (!isXfusionKb(activeKbName.value)) return ''
+  return isEnglish.value
+    ? 'What is the maximum system power of FusionServer X9900 V8?'
+    : 'FusionServer X9900 V8 的最大整机功耗是多少？'
 })
 </script>
 
 <template>
+  <div class="prompts-root">
   <div class="prompt-groups">
     <section v-for="group in groups" :key="group.title" class="prompt-group">
       <div class="group-heading">
@@ -126,66 +139,95 @@ const groups = computed(() => {
       </div>
     </section>
   </div>
+  <button v-if="refusalDemo" type="button" class="prompt-demo" @click="emit('submit', refusalDemo)">
+    <span class="prompt-demo-tag mono">{{ isEnglish ? 'TRY A REFUSAL' : '试试拒答' }}</span>
+    <span class="prompt-demo-text">{{ refusalDemo }}</span>
+    <span class="prompt-demo-note">{{ isEnglish ? 'model not in the library' : '库中无此型号' }}</span>
+  </button>
+  </div>
 </template>
 
 <style scoped>
+/* Linear 特性网格：一个外框，内部以发丝线分栏 */
 .prompt-groups {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  align-items: stretch;
-  gap: 12px;
+  overflow: hidden;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--color-surface) 70%, transparent);
+  box-shadow: var(--color-inner-highlight);
 }
 
 .prompt-group {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  height: 100%;
+  gap: 6px;
   min-width: 0;
-  padding: 15px;
-  border: 1px solid var(--color-line);
-  border-radius: 14px;
-  background: var(--color-surface);
-  box-shadow: var(--shadow-panel);
+  padding: 14px 10px 10px;
+  transition: background-color 0.18s ease;
+}
+
+.prompt-group + .prompt-group {
+  border-left: 1px solid var(--color-line);
+}
+
+.prompt-group::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--group-accent, var(--color-brand)), transparent);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.prompt-group:hover {
+  background: var(--color-hover-row);
+}
+
+.prompt-group:hover::before {
+  opacity: 0.9;
+}
+
+.prompt-group:nth-child(2) {
+  --group-accent: var(--color-amber);
+}
+
+.prompt-group:nth-child(3) {
+  --group-accent: var(--color-success);
 }
 
 .group-heading {
   display: flex;
   align-items: center;
   gap: 9px;
+  padding: 0 6px 6px;
 }
 
 .group-badge {
   flex: none;
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: var(--color-brand);
-  box-shadow: 0 0 0 3px var(--color-brand-soft);
-}
-
-.prompt-group:nth-child(2) .group-badge {
-  background: var(--color-amber);
-  box-shadow: 0 0 0 3px var(--color-amber-soft);
-}
-
-.prompt-group:nth-child(3) .group-badge {
-  background: var(--color-success);
-  box-shadow: 0 0 0 3px var(--color-success-soft);
+  background: var(--group-accent, var(--color-brand));
+  box-shadow: 0 0 8px var(--group-accent, var(--color-brand));
 }
 
 .group-code {
   display: block;
-  color: var(--color-muted);
+  color: var(--color-subtle);
   font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  font-weight: 500;
+  letter-spacing: 0.12em;
 }
 
 h3 {
   margin: 1px 0 0;
-  font-size: 13.5px;
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--color-ink);
 }
 
@@ -193,49 +235,107 @@ h3 {
   display: grid;
   flex: 1;
   grid-auto-rows: 1fr;
-  gap: 7px;
+  gap: 2px;
 }
 
 .prompt {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
-  min-height: 38px;
-  padding: 7px 10px;
-  border: 1px solid var(--color-line);
-  border-radius: 10px;
-  color: var(--color-ink-secondary);
-  background: var(--color-surface-subtle);
+  min-height: 40px;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  color: var(--color-muted);
+  background: transparent;
   text-align: left;
   font-size: 12.5px;
-  line-height: 1.45;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  line-height: 1.5;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
 .prompt:hover {
-  border-color: var(--color-brand-border);
-  color: var(--color-brand);
-  background: var(--color-brand-soft);
+  border-color: var(--color-line);
+  color: var(--color-ink);
+  background: var(--color-surface-subtle);
 }
 
 .prompt b {
   flex: none;
-  color: var(--color-muted);
-  font-size: 13.5px;
-  font-weight: 500;
-  transition: transform 0.15s ease, color 0.15s ease;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  color: var(--color-subtle);
+  font-size: 11px;
+  font-weight: 400;
+  transition: transform 0.14s ease, color 0.14s ease, background-color 0.14s ease;
 }
 
 .prompt:hover b {
-  color: var(--color-brand);
-  transform: translate(2px, -2px);
+  color: var(--color-cta-ink);
+  background: var(--color-cta-bg);
+}
+
+/* 拒答演示入口：细线外框，强调“无据拒答”这一卖点 */
+.prompt-demo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  margin-top: 8px;
+  padding: 0 12px;
+  border: 1px dashed var(--color-line-strong);
+  border-radius: var(--radius-panel);
+  color: var(--color-muted);
+  background: transparent;
+  text-align: left;
+  font-size: 12.5px;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+
+.prompt-demo:hover {
+  border-color: var(--color-amber-border);
+  color: var(--color-ink);
+  background: var(--color-amber-soft);
+}
+
+.prompt-demo-tag {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--color-amber-border);
+  border-radius: 4px;
+  color: var(--color-amber);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+}
+
+.prompt-demo-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prompt-demo-note {
+  flex: none;
+  color: var(--color-subtle);
+  font-size: 11.5px;
 }
 
 @media (max-width: 820px) {
   .prompt-groups {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .prompt-group + .prompt-group {
+    border-left: 0;
+    border-top: 1px solid var(--color-line);
   }
 }
 </style>

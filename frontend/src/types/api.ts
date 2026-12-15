@@ -100,6 +100,8 @@ export interface QueryResult {
   evidence: Evidence[]
   partial_reason?: string | null
   latency_ms: number
+  thinking_content?: string | null
+  thinking_ms?: number | null
 }
 
 export interface KnowledgeBase {

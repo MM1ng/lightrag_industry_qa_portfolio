@@ -172,49 +172,71 @@ watch(kbId, (nextKb) => {
 .evaluation-page,
 .panel-stack {
   display: grid;
-  gap: 16px;
+  gap: 14px;
 }
 
+/* Segmented control：外框 + 选中项微亮底色 */
 .tab-bar {
   display: inline-flex;
-  gap: 6px;
-  padding: 5px;
+  gap: 2px;
+  padding: 2px;
   width: fit-content;
-  border: 1px solid var(--color-line);
+  border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-control);
   background: var(--color-surface-subtle);
 }
 
 .tab-btn {
-  min-height: 34px;
-  padding: 0 14px;
-  border: 0;
-  border-radius: calc(var(--radius-control) - 3px);
+  min-height: 26px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 5px;
   background: transparent;
   color: var(--color-muted);
-  font-size: 13px;
-  font-weight: 600;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.tab-btn:hover:not(.active) {
+  color: var(--color-ink-secondary);
+  background: var(--color-hover-row);
 }
 
 .tab-btn.active {
-  background: var(--color-surface);
-  color: var(--color-brand);
-  box-shadow: var(--shadow-panel);
+  border-color: var(--color-line-strong);
+  background: var(--color-surface-muted);
+  color: var(--color-ink);
+  box-shadow: var(--color-inner-highlight);
 }
 
+/* 提示横幅：细边框 + 状态圆点 */
 .banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0;
-  padding: 10px 14px;
-  border: 1px solid var(--color-line);
+  padding: 9px 12px;
+  border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-control);
-  font-size: 13px;
+  font-size: 12.5px;
+}
+
+.banner::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
 }
 
 .banner--info {
-  border-color: var(--color-brand-border);
-  background: var(--color-brand-soft);
-  color: var(--color-ink);
+  background: var(--color-surface);
+  color: var(--color-ink-secondary);
+}
+
+.banner--info::before {
+  background: var(--color-brand);
 }
 
 .banner--error {
@@ -223,40 +245,68 @@ watch(kbId, (nextKb) => {
   color: var(--color-danger);
 }
 
+.banner--error::before {
+  background: var(--color-danger);
+}
+
+/* 过滤工具栏 */
 .toolbar {
   display: flex;
   align-items: flex-end;
-  gap: 14px;
+  gap: 12px;
   flex-wrap: wrap;
-  padding: 14px 16px;
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-panel);
-  background: var(--color-surface-subtle);
+  padding: 10px 12px;
+  border: 1px solid var(--color-line-strong);
 }
 
 .toolbar label {
   display: grid;
-  gap: 5px;
-  color: var(--color-ink-secondary);
-  font-size: 12px;
-  font-weight: 600;
+  gap: 4px;
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
 }
 
 .toolbar select {
-  min-height: 36px;
+  min-height: 30px;
   min-width: 220px;
-  padding: 0 10px;
+  padding: 0 9px;
   border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-control);
-  background: var(--color-surface);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight);
   color: var(--color-ink);
-  font-size: 13px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.toolbar select:hover {
+  border-color: var(--color-line-hover);
+}
+
+.toolbar select:focus {
+  outline: none;
+  border-color: var(--color-brand-border);
+  box-shadow: 0 0 0 3px var(--color-focus);
 }
 
 .identity {
   margin-left: auto;
+  align-self: center;
+  padding: 0 8px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-pill);
   color: var(--color-muted);
-  font-size: 12px;
+  font-size: 11px;
+}
+
+.error strong {
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .error p {

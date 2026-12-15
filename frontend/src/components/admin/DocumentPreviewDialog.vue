@@ -127,6 +127,7 @@ onBeforeUnmount(cancelPreview)
 </template>
 
 <style scoped>
+/* Linear 预览弹窗：提升表面 + 发丝线 + 遮罩轻模糊 */
 .preview-dialog {
   inline-size: min(940px, calc(100% - 28px));
   block-size: min(850px, calc(100vh - 28px));
@@ -134,11 +135,12 @@ onBeforeUnmount(cancelPreview)
   max-inline-size: none;
   max-block-size: none;
   padding: 0;
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-panel);
-  background: var(--color-surface);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-elevated);
   color: var(--color-ink);
-  box-shadow: var(--shadow-overlay);
+  box-shadow: var(--color-inner-highlight), var(--shadow-overlay);
+  overflow: hidden;
 }
 
 .preview-dialog[open] {
@@ -152,19 +154,19 @@ onBeforeUnmount(cancelPreview)
 
 .preview-dialog::backdrop {
   background: var(--color-backdrop);
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(4px);
   overflow: hidden;
   overscroll-behavior: contain;
 }
 
 .preview-heading {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px clamp(14px, 3vw, 20px);
+  padding: 12px 16px;
   border-block-end: 1px solid var(--color-line);
-  background: var(--color-surface);
+  background: var(--color-surface-elevated);
 }
 
 .preview-heading > div {
@@ -172,16 +174,19 @@ onBeforeUnmount(cancelPreview)
 }
 
 .preview-heading span {
-  color: var(--color-cobalt);
+  color: var(--color-muted);
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: 500;
   letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 .preview-heading h2 {
-  margin: 3px 0 0;
+  margin: 2px 0 0;
   overflow-wrap: anywhere;
-  font-size: clamp(15px, 1.8vw, 18px);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .preview-toolbar,
@@ -195,36 +200,39 @@ onBeforeUnmount(cancelPreview)
 }
 
 .preview-toolbar {
-  padding: 9px 14px;
-  font-size: 13px;
+  padding: 8px 14px;
+  color: var(--color-muted);
+  font-size: 12px;
   border-block-end: 1px solid var(--color-line);
   background: var(--color-surface-subtle);
 }
 
 button,
 input {
-  min-height: 34px;
+  min-height: 28px;
   padding-inline: 10px;
   border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-control);
   color: var(--color-ink);
-  background: var(--color-surface);
+  background: var(--color-surface-elevated);
 }
 
 button {
   color: var(--color-ink-secondary);
-  font-size: 12.5px;
-  font-weight: 600;
+  box-shadow: var(--color-inner-highlight);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 button:enabled:hover {
-  background: var(--color-cobalt-soft);
-  border-color: var(--color-cobalt-border);
-  color: var(--color-cobalt);
+  background: var(--color-surface-muted);
+  border-color: var(--color-line-hover);
+  color: var(--color-ink);
 }
 
 button:disabled {
-  opacity: 0.5;
+  opacity: 0.4;
   cursor: not-allowed;
 }
 
@@ -232,6 +240,14 @@ input {
   inline-size: 4.2rem;
   text-align: center;
   font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+input:focus {
+  outline: none;
+  border-color: var(--color-brand-border);
+  box-shadow: 0 0 0 3px var(--color-focus);
 }
 
 .preview-viewport {
@@ -252,24 +268,26 @@ img {
   inline-size: min(100%, 780px);
   block-size: auto;
   margin-inline: auto;
+  border: 1px solid var(--color-line);
   border-radius: 4px;
-  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.16);
+  box-shadow: var(--shadow-floating);
 }
 
 .preview-state {
   margin: 28px auto;
   max-width: 360px;
   padding: 16px;
+  border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-panel);
   background: var(--color-surface);
   text-align: center;
   color: var(--color-muted);
-  font-size: 13.5px;
+  font-size: 13px;
 }
 
 .preview-state--error p {
   margin: 0 0 12px;
   color: var(--color-danger);
-  font-weight: 600;
+  font-weight: 500;
 }
 </style>

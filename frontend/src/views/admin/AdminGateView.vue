@@ -344,221 +344,268 @@ async function handleSubmit() {
 </template>
 
 <style scoped>
+/* Linear 登录页：居中单列 + 极淡顶部聚光 */
 :global(.page-content:has(.gate-page)) {
-  background-image: var(--color-aurora);
+  background-image: radial-gradient(48% 36% at 50% -6%, var(--color-brand-soft), transparent 72%);
   background-repeat: no-repeat;
 }
 
 .gate-page {
-  display: grid;
-  grid-template-columns: minmax(280px, 1.15fr) minmax(320px, 390px);
-  gap: clamp(24px, 3vw, 44px);
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  min-height: 64vh;
-  max-width: 980px;
+  justify-content: center;
+  gap: 22px;
+  min-height: 72vh;
+  max-width: 400px;
   margin: 0 auto;
-  padding: 24px 0;
+  padding: 40px 0 32px;
 }
 
+.gate-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+/* 等宽小号眉标：细边框胶囊，不用彩色底 */
 .eyebrow {
   display: inline-flex;
-  padding: 3px 10px;
-  border: 1px solid var(--color-brand-border);
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-pill);
-  background: var(--color-brand-soft);
-  color: var(--color-brand);
+  background: var(--color-surface-subtle);
+  color: var(--color-muted);
   font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.eyebrow::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--color-brand);
 }
 
 h1 {
-  margin: 14px 0 12px;
-  font-size: clamp(24px, 2.4vw, 34px);
+  margin: 16px 0 8px;
+  font-size: 24px;
   line-height: 1.25;
   text-wrap: balance;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: -0.025em;
   color: var(--color-ink);
 }
 
 .gate-copy p {
   margin: 0;
-  max-width: 540px;
-  color: var(--color-ink-secondary);
-  font-size: 14.5px;
-  line-height: 1.75;
+  max-width: 380px;
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.65;
 }
 
+/* 提示条：中性细边框 + 琥珀小圆点 */
 .gate-note {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  margin-top: 22px;
-  max-width: 540px;
-  padding: 13px 15px;
-  border: 1px solid var(--color-amber-border);
-  border-radius: 12px;
-  color: var(--color-ink-secondary);
-  background: var(--color-amber-soft);
-  font-size: 13px;
-  line-height: 1.6;
+  gap: 9px;
+  margin-top: 16px;
+  padding: 9px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-subtle);
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.55;
+  text-align: left;
 }
 
 .note-badge {
   display: grid;
   place-items: center;
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border: 1px solid var(--color-amber-border);
   border-radius: 50%;
-  background: var(--color-amber);
-  color: #ffffff;
-  font-size: 11px;
-  font-weight: 800;
+  background: var(--color-amber-soft);
+  color: var(--color-amber);
+  font-size: 10px;
+  font-weight: 700;
 }
 
+/* 精致卡片：提升表面 + 发丝线 + 顶部微高光 */
 .gate-card {
   display: grid;
-  gap: 12px;
-  padding: 26px;
+  gap: 10px;
+  width: 100%;
+  padding: 22px;
   border: 1px solid var(--color-line-strong);
-  border-radius: 20px;
-  background: var(--color-surface);
-  box-shadow: var(--shadow-floating);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight), var(--shadow-floating);
 }
 
 .card-head {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 11px;
   padding-bottom: 14px;
-  margin-bottom: 2px;
+  margin-bottom: 4px;
   border-bottom: 1px solid var(--color-line);
 }
 
 .lock-icon {
   display: grid;
   place-items: center;
-  width: 38px;
-  height: 38px;
-  border-radius: 11px;
-  background: var(--color-brand-gradient);
-  box-shadow: var(--color-brand-glow);
-  color: #ffffff;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-subtle);
+  box-shadow: var(--color-inner-highlight);
+  color: var(--color-ink-secondary);
 }
 
 .lock-icon svg {
-  width: 18px;
-  height: 18px;
+  width: 15px;
+  height: 15px;
 }
 
 .card-head strong {
   display: block;
   color: var(--color-ink);
-  font-size: 15px;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .card-head small {
   display: block;
   margin-top: 2px;
   color: var(--color-muted);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .status-hint {
-  margin: 12px 0;
-  color: var(--color-ink-secondary);
+  margin: 8px 0;
+  color: var(--color-muted);
   font-size: 13px;
 }
 
 .gate-card label {
-  color: var(--color-ink);
-  font-size: 13px;
-  font-weight: 600;
+  margin-top: 2px;
+  color: var(--color-ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
 }
 
 input {
   width: 100%;
-  min-height: 42px;
-  padding: 0 13px;
+  min-height: 34px;
+  padding: 0 11px;
   border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-control);
   background: var(--color-surface-subtle);
   color: var(--color-ink);
-  font-size: 14px;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+  font-size: 13px;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+}
+
+input::placeholder {
+  color: var(--color-subtle);
+}
+
+input:hover:enabled {
+  border-color: var(--color-line-hover);
 }
 
 input:focus {
   outline: none;
-  border-color: var(--color-brand);
-  background: var(--color-surface);
+  border-color: var(--color-brand-border);
   box-shadow: 0 0 0 3px var(--color-focus);
 }
 
+input[aria-invalid='true'] {
+  border-color: var(--color-danger-border);
+}
+
+/* 高对比反色主按钮 */
 .submit {
-  min-height: 42px;
-  padding: 0 18px;
+  min-height: 34px;
+  margin-top: 6px;
+  padding: 0 16px;
   border: 0;
   border-radius: var(--radius-control);
-  color: #ffffff;
-  background: var(--color-brand-gradient);
-  box-shadow: var(--color-brand-glow);
-  font-size: 13.5px;
-  font-weight: 600;
-  transition: filter 0.15s ease, transform 0.15s ease;
+  color: var(--color-cta-ink);
+  background: var(--color-cta-bg);
+  box-shadow: var(--color-cta-shadow);
+  font-size: 13px;
+  font-weight: 500;
+  transition: background-color 0.14s ease;
 }
 
 .submit:enabled:hover {
-  filter: brightness(1.06);
-  transform: translateY(-1px);
+  background: var(--color-cta-hover);
 }
 
 .submit:disabled {
-  opacity: 0.6;
+  opacity: 0.55;
   cursor: wait;
 }
 
 .gate-card > small {
-  color: var(--color-muted);
-  font-size: 12px;
+  color: var(--color-subtle);
+  font-size: 11.5px;
   line-height: 1.5;
 }
 
 .mode-switch {
-  justify-self: start;
-  padding: 4px 0 0;
+  justify-self: center;
+  margin-top: 4px;
+  padding: 4px 8px;
   border: 0;
+  border-radius: var(--radius-control);
   background: transparent;
-  color: var(--color-brand);
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 500;
+  transition: color 0.14s ease, background-color 0.14s ease;
 }
 
 .mode-switch:hover {
-  text-decoration: underline;
+  color: var(--color-ink);
+  background: var(--color-hover-row);
 }
 
 .error {
   margin: 0;
-  padding: 9px 11px;
+  padding: 8px 10px;
   border: 1px solid var(--color-danger-border);
   border-radius: var(--radius-control);
   background: var(--color-danger-soft);
   color: var(--color-danger);
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
 }
 
-@media (max-width: 980px) {
+@media (max-width: 520px) {
   .gate-page {
-    grid-template-columns: 1fr;
-    gap: 24px;
-    max-width: 520px;
     min-height: 0;
-    padding-top: 8px;
+    padding-top: 12px;
+  }
+
+  .gate-card {
+    padding: 18px;
   }
 }
 </style>

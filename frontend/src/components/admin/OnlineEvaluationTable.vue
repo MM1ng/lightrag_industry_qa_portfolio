@@ -131,6 +131,13 @@ function scoreBadgeClass(record: OnlineEvaluationRecord): string {
   if (ev.verdict === 'warn') return 'badge--warn'
   return 'badge--neutral'
 }
+
+// 回答状态胶囊色调（仅影响小圆点颜色）
+function answerBadgeClass(status: string): string {
+  if (status === 'answered') return 'badge--pass'
+  if (status === 'insufficient_evidence') return 'badge--warn'
+  return 'badge--neutral'
+}
 </script>
 
 <template>
@@ -208,7 +215,7 @@ function scoreBadgeClass(record: OnlineEvaluationRecord): string {
             <th scope="col">{{ t('onlineTable.colQuestion') }}</th>
             <th scope="col">{{ t('onlineTable.colStatus') }}</th>
             <th scope="col">{{ t('onlineTable.colFeedback') }}</th>
-            <th scope="col">{{ t('onlineTable.colCitations') }}</th>
+            <th scope="col" class="num">{{ t('onlineTable.colCitations') }}</th>
             <th scope="col">{{ t('onlineTable.colScore') }}</th>
             <th scope="col">{{ t('onlineTable.colReview') }}</th>
             <th scope="col"><span class="sr-only">{{ t('onlineTable.colActions') }}</span></th>
@@ -222,14 +229,14 @@ function scoreBadgeClass(record: OnlineEvaluationRecord): string {
                 <span class="question-text">{{ record.question }}</span>
               </td>
               <td>
-                <span class="pill">{{ answerStatusLabels[record.answer_status] ?? record.answer_status }}</span>
+                <span class="pill" :class="answerBadgeClass(record.answer_status)">{{ answerStatusLabels[record.answer_status] ?? record.answer_status }}</span>
               </td>
               <td>
-                <span class="pill" :class="record.feedback_type === 'unhelpful' ? 'badge--warn' : ''">
+                <span class="pill" :class="record.feedback_type === 'unhelpful' ? 'badge--warn' : record.feedback_type === 'helpful' ? 'badge--pass' : 'badge--empty'">
                   {{ feedbackText(record) }}
                 </span>
               </td>
-              <td class="mono">{{ record.citations.length }}</td>
+              <td class="mono num">{{ record.citations.length }}</td>
               <td>
                 <span class="pill mono" :class="scoreBadgeClass(record)">
                   {{ scoreLabel(record) }}
@@ -388,12 +395,13 @@ function scoreBadgeClass(record: OnlineEvaluationRecord): string {
 </template>
 
 <style scoped>
+/* 在线对话记录：紧凑 Issues 表格 */
 .online-table {
-  padding: 20px;
-  border: 1px solid var(--color-line);
+  padding: 16px;
+  border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-panel);
   background: var(--color-surface);
-  box-shadow: var(--shadow-panel);
+  box-shadow: var(--color-inner-highlight), var(--shadow-panel);
 }
 
 .section-head {
@@ -405,55 +413,83 @@ function scoreBadgeClass(record: OnlineEvaluationRecord): string {
 }
 
 .eyebrow {
-  color: var(--color-cobalt);
+  color: var(--color-subtle);
   font-family: var(--font-mono);
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: 500;
   letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 h2 {
-  margin: 4px 0 0;
-  font-size: 18px;
+  margin: 3px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--color-ink);
 }
 
 .filter-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
 }
 
 .filter-bar label {
   display: grid;
   gap: 4px;
   color: var(--color-muted);
-  font-size: 11.5px;
+  font-size: 11px;
+  font-weight: 500;
 }
 
-.filter-bar select {
-  min-height: 34px;
-  min-width: 120px;
+.filter-bar select,
+.review-fields select,
+.notes-field input {
+  min-height: 28px;
   padding: 0 8px;
   border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-control);
-  background: var(--color-surface-subtle);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight);
   color: var(--color-ink);
-  font-size: 12.5px;
+  font-size: 12px;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.filter-bar select {
+  min-width: 116px;
+}
+
+.filter-bar select:hover,
+.review-fields select:hover,
+.notes-field input:hover {
+  border-color: var(--color-line-hover);
+}
+
+.filter-bar select:focus,
+.review-fields select:focus,
+.notes-field input:focus {
+  outline: none;
+  border-color: var(--color-brand-border);
+  box-shadow: 0 0 0 3px var(--color-focus);
 }
 
 .empty-box {
-  margin-top: 16px;
-  padding: 18px;
+  margin-top: 14px;
+  padding: 16px;
+  border: 1px dashed var(--color-line-strong);
   border-radius: var(--radius-control);
   color: var(--color-muted);
-  background: var(--color-surface-subtle);
-  font-size: 13.5px;
+  font-size: 13px;
 }
 
 .table-wrap {
-  margin-top: 16px;
+  margin-top: 14px;
   overflow-x: auto;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-control);
+  box-shadow: none;
 }
 
 table {
@@ -462,26 +498,42 @@ table {
 }
 
 th {
-  padding: 10px 10px;
-  border-bottom: 1px solid var(--color-line-strong);
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--color-line);
+  background: var(--color-surface-subtle);
   color: var(--color-muted);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 500;
+  letter-spacing: 0.04em;
   text-align: left;
   text-transform: uppercase;
   white-space: nowrap;
 }
 
 td {
-  padding: 11px 10px;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--color-line);
-  font-size: 13px;
-  vertical-align: top;
+  font-size: 12.5px;
+  vertical-align: middle;
+  color: var(--color-ink-secondary);
+}
+
+tbody tr:not(.detail-row):hover td {
+  background: var(--color-hover-row);
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+td.num {
+  font-size: 12px;
 }
 
 .time-cell {
-  font-size: 11.5px;
-  color: var(--color-muted);
+  font-size: 11px;
+  color: var(--color-subtle);
   white-space: nowrap;
 }
 
@@ -496,85 +548,119 @@ td {
   -webkit-box-orient: vertical;
   overflow: hidden;
   color: var(--color-ink);
+  font-weight: 500;
 }
 
+/* 状态胶囊：小圆点 + 文字 */
 .pill {
-  display: inline-block;
-  padding: 3px 8px;
-  border: 1px solid var(--color-line);
-  border-radius: 999px;
-  background: var(--color-surface-subtle);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-pill);
+  background: transparent;
   color: var(--color-ink-secondary);
   font-size: 11.5px;
+  font-weight: 500;
   white-space: nowrap;
 }
 
-.badge--pass {
-  border-color: var(--color-success-border);
-  background: var(--color-success-soft);
-  color: var(--color-success);
+.pill::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-subtle);
 }
 
-.badge--warn {
-  border-color: var(--color-amber-border);
-  background: var(--color-amber-soft);
-  color: var(--color-amber);
+.pill.mono {
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+
+.badge--pass::before {
+  background: var(--color-success);
+}
+
+.badge--warn::before {
+  background: var(--color-amber);
 }
 
 .badge--danger {
   border-color: var(--color-danger-border);
-  background: var(--color-danger-soft);
   color: var(--color-danger);
 }
 
+.badge--danger::before {
+  background: var(--color-danger);
+}
+
 .badge--neutral {
-  border-color: var(--color-line);
-  background: var(--color-surface-subtle);
   color: var(--color-muted);
 }
 
+/* 无反馈：去掉圆点，弱化显示 */
+.badge--empty {
+  border-color: transparent;
+  color: var(--color-subtle);
+  padding-inline: 0;
+}
+
+.badge--empty::before {
+  display: none;
+}
+
 .actions-cell {
-  display: flex;
-  gap: 6px;
+  text-align: right;
   white-space: nowrap;
+}
+
+.actions-cell button + button {
+  margin-left: 6px;
 }
 
 .action-btn,
 .detail-btn,
-.save-btn,
 .pager-btns button {
-  min-height: 28px;
-  padding: 0 10px;
+  min-height: 26px;
+  padding: 0 9px;
   border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-control);
-  background: var(--color-surface);
-  color: var(--color-ink);
-  font-size: 12px;
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight);
+  color: var(--color-ink-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
-.action-btn {
-  border-color: var(--color-brand-border);
-  background: var(--color-brand-soft);
-  color: var(--color-brand);
-  font-weight: 600;
+.action-btn:enabled:hover,
+.detail-btn:hover,
+.pager-btns button:enabled:hover {
+  background: var(--color-surface-muted);
+  border-color: var(--color-line-hover);
+  color: var(--color-ink);
 }
 
 .action-btn:disabled,
 .save-btn:disabled,
 .pager-btns button:disabled {
-  opacity: 0.45;
+  opacity: 0.4;
   cursor: not-allowed;
 }
 
 .detail-row td {
+  padding: 14px 16px;
   background: var(--color-surface-subtle);
 }
 
 .detail-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  padding: 6px 4px;
+  gap: 20px;
 }
 
 .detail-block {
@@ -585,20 +671,28 @@ td {
 
 .detail-block h3 {
   margin: 0;
-  font-size: 13px;
-  color: var(--color-ink);
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .detail-block p {
   margin: 0;
   color: var(--color-ink-secondary);
   font-size: 12.5px;
-  line-height: 1.55;
+  line-height: 1.6;
   overflow-wrap: anywhere;
 }
 
-.meta-line {
+.detail-block p strong {
   color: var(--color-muted);
+  font-weight: 500;
+}
+
+.meta-line {
+  color: var(--color-subtle);
   font-size: 11px;
 }
 
@@ -609,11 +703,14 @@ td {
 }
 
 .chip {
-  padding: 3px 8px;
-  border: 1px solid var(--color-brand-border);
-  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-pill);
   background: var(--color-surface);
-  color: var(--color-brand);
+  color: var(--color-ink-secondary);
   font-size: 11px;
 }
 
@@ -633,14 +730,14 @@ td {
 .chunk-item span {
   display: block;
   margin-bottom: 3px;
-  color: var(--color-brand);
+  color: var(--color-muted);
   font-size: 11px;
 }
 
 .ai-scores {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 6px;
 }
 
 .ai-score-item {
@@ -648,6 +745,7 @@ td {
   border: 1px solid var(--color-line);
   border-radius: var(--radius-control);
   background: var(--color-surface);
+  box-shadow: var(--color-inner-highlight);
 }
 
 .ai-score-item span {
@@ -656,33 +754,38 @@ td {
   font-size: 11px;
 }
 
+/* 评分数字：等宽 */
 .ai-score-item strong {
   display: block;
-  margin-top: 4px;
+  margin-top: 3px;
   color: var(--color-ink);
-  font-size: 13px;
+  font-size: 15px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
 }
 
 .rationale {
-  padding: 10px;
-  border-left: 3px solid var(--color-brand);
+  padding: 8px 10px;
+  border: 1px solid var(--color-line);
+  border-left: 2px solid var(--color-brand);
   border-radius: var(--radius-control);
   background: var(--color-surface);
 }
 
 .error-note {
-  color: var(--color-danger);
+  color: var(--color-danger) !important;
 }
 
 .muted-note {
-  color: var(--color-muted);
+  color: var(--color-muted) !important;
 }
 
 .review-form {
   display: grid;
   gap: 10px;
   margin-top: 6px;
-  padding-top: 10px;
+  padding-top: 12px;
   border-top: 1px solid var(--color-line);
 }
 
@@ -697,18 +800,8 @@ td {
   display: grid;
   gap: 4px;
   color: var(--color-muted);
-  font-size: 11.5px;
-}
-
-.review-fields select,
-.notes-field input {
-  min-height: 32px;
-  padding: 0 8px;
-  border: 1px solid var(--color-line-strong);
-  border-radius: var(--radius-control);
-  background: var(--color-surface);
-  color: var(--color-ink);
-  font-size: 12.5px;
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .review-actions {
@@ -716,11 +809,22 @@ td {
   justify-content: flex-end;
 }
 
+/* 保存：高对比反色主按钮 */
 .save-btn {
-  background: var(--color-brand-gradient);
+  min-height: 28px;
+  padding: 0 12px;
   border: 0;
-  color: #ffffff;
-  font-weight: 600;
+  border-radius: var(--radius-control);
+  background: var(--color-cta-bg);
+  box-shadow: var(--color-cta-shadow);
+  color: var(--color-cta-ink);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 0.14s ease;
+}
+
+.save-btn:enabled:hover {
+  background: var(--color-cta-hover);
 }
 
 .pager {
@@ -728,14 +832,14 @@ td {
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  margin-top: 14px;
-  color: var(--color-muted);
-  font-size: 12px;
+  margin-top: 12px;
+  color: var(--color-subtle);
+  font-size: 11.5px;
 }
 
 .pager-btns {
   display: flex;
-  gap: 8px;
+  gap: 6px;
 }
 
 @media (max-width: 900px) {

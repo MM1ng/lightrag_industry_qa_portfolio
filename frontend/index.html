@@ -3,8 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#6E29F6" />
+    <meta name="theme-color" content="#08090A" />
     <title>产品技术文档问答工作台</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('ira-theme-v2');
+          document.documentElement.dataset.theme = saved === 'light' ? 'light' : 'dark';
+        } catch (e) {
+          document.documentElement.dataset.theme = 'dark';
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="app"></div>

@@ -60,7 +60,7 @@ onMounted(load)
             <th>{{ t('adminJobs.colOp') }}</th>
             <th>{{ t('adminJobs.colStage') }}</th>
             <th>{{ t('adminJobs.colStatus') }}</th>
-            <th>{{ t('adminJobs.colRetry') }}</th>
+            <th class="num">{{ t('adminJobs.colRetry') }}</th>
             <th>{{ t('adminJobs.colError') }}</th>
           </tr>
         </thead>
@@ -75,7 +75,7 @@ onMounted(load)
             <td>
               <span class="status" :class="`status--${statusTone(job.status)}`">{{ job.status }}</span>
             </td>
-            <td class="mono">{{ job.retry_count }}</td>
+            <td class="mono num">{{ job.retry_count }}</td>
             <td class="mono" :class="{ 'error-code': Boolean(job.error_code) }">{{ job.error_code || '—' }}</td>
           </tr>
           <tr v-if="!jobs.length">
@@ -88,59 +88,97 @@ onMounted(load)
 </template>
 
 <style scoped>
+/* Linear Issues 风格紧凑列表 */
 table {
   min-width: 680px;
+}
+
+.table-wrap td {
+  padding-block: 9px;
+  vertical-align: middle;
+}
+
+.table-wrap th {
+  padding-block: 8px;
+  font-weight: 500;
+}
+
+td.mono {
+  font-size: 12px;
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .job-id {
   display: block;
   color: var(--color-ink);
-  font-size: 12.5px;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 td small {
   display: block;
   margin-top: 3px;
-  color: var(--color-muted);
-  font-size: 11.5px;
+  color: var(--color-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
   overflow-wrap: anywhere;
 }
 
+/* 状态胶囊：小圆点 + 文字 */
 .status {
-  display: inline-block;
-  padding: 2px 8px;
-  border: 1px solid var(--color-line);
-  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-pill);
+  color: var(--color-ink-secondary);
+  background: transparent;
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
-.status--success {
-  border-color: var(--color-success-border);
-  color: var(--color-success);
-  background: var(--color-success-soft);
+.status::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-subtle);
 }
 
-.status--warn {
-  border-color: var(--color-amber-border);
-  color: var(--color-amber);
-  background: var(--color-amber-soft);
+.status--success::before {
+  background: var(--color-success);
+}
+
+.status--warn::before {
+  background: var(--color-amber);
 }
 
 .status--danger {
   border-color: var(--color-danger-border);
   color: var(--color-danger);
-  background: var(--color-danger-soft);
+}
+
+.status--danger::before {
+  background: var(--color-danger);
 }
 
 .error-code {
   color: var(--color-danger);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .empty-cell {
-  padding: 24px 16px;
+  padding: 28px 16px;
   text-align: center;
   color: var(--color-muted);
+  font-size: 13px;
 }
 </style>

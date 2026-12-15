@@ -15,40 +15,45 @@ const { t } = useI18n()
 </template>
 
 <style scoped>
+/* 行内操作：中性细边框按钮 + 红色描边危险按钮 */
 .actions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 button {
-  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
   padding: 0 10px;
   border-radius: var(--radius-control);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .btn-replace {
   border: 1px solid var(--color-line-strong);
   color: var(--color-ink-secondary);
-  background: var(--color-surface);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight);
 }
 
 .btn-replace:hover {
-  background: var(--color-brand-soft);
-  border-color: var(--color-brand-border);
-  color: var(--color-brand);
+  background: var(--color-surface-muted);
+  border-color: var(--color-line-hover);
+  color: var(--color-ink);
 }
 
 .btn-delete {
   border: 1px solid var(--color-danger-border);
   color: var(--color-danger);
-  background: var(--color-danger-soft);
+  background: transparent;
 }
 
 .btn-delete:hover {
-  background: var(--color-danger-soft-hover);
+  background: var(--color-danger-soft);
   border-color: var(--color-danger);
 }
 </style>

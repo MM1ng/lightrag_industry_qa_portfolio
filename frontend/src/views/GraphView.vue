@@ -2,7 +2,7 @@
 import { computed, shallowRef, watch } from 'vue'
 import { apiClient, ApiClientError } from '../api/client'
 import { useSessionStore } from '../app/stores/session'
-import GraphCanvas from '../components/graph/GraphCanvas.vue'
+import GraphCanvas, { resolveGraphNodeColor, useGraphThemeIsDark } from '../components/graph/GraphCanvas.vue'
 import GraphDataTables from '../components/graph/GraphDataTables.vue'
 import GraphFilters, { type GraphViewMode } from '../components/graph/GraphFilters.vue'
 import GraphInspector from '../components/graph/GraphInspector.vue'
@@ -13,6 +13,8 @@ import type { GraphExplorePayload } from '../types/api'
 const { t } = useI18n()
 
 const session = useSessionStore()
+// 图例圆点与画布共用同一套主题调色板
+const isDarkTheme = useGraphThemeIsDark()
 const query = shallowRef('')
 const hops = shallowRef<1 | 2>(1)
 const limit = shallowRef(80)
@@ -55,7 +57,7 @@ const typeLegend = computed(() => {
     if (existing) {
       existing.count += 1
     } else {
-      counts.set(node.type, { type: node.type, color: node.color || '#6E29F6', count: 1 })
+      counts.set(node.type, { type: node.type, color: resolveGraphNodeColor(node.color, node.type, isDarkTheme.value), count: 1 })
     }
   }
   return [...counts.values()].sort((a, b) => b.count - a.count)
@@ -271,7 +273,7 @@ function locateEdgeFromTable(id: string) {
         >
           <span class="legend-dot" :style="{ backgroundColor: item.color }" />
           <span>{{ translateGraphType(item.type) }}</span>
-          <span class="legend-count">{{ item.count }}</span>
+          <span class="legend-count mono">{{ item.count }}</span>
         </button>
         <button v-if="activeTypeFilter" type="button" class="legend-reset" @click="activeTypeFilter = null">
           {{ t('graph.legendReset') }}
@@ -305,7 +307,7 @@ function locateEdgeFromTable(id: string) {
           </p>
         </div>
         <div v-if="loadState !== 'loading'" class="state-actions">
-          <button type="button" @click="attempt++">{{ t('topbar.retry') }}</button>
+          <button type="button" class="primary" @click="attempt++">{{ t('topbar.retry') }}</button>
           <button v-if="query" type="button" class="secondary" @click="loadOverview">{{ t('graph.returnOverview') }}</button>
         </div>
       </div>
@@ -374,16 +376,12 @@ function locateEdgeFromTable(id: string) {
   margin-inline: auto;
 }
 
+/* 页头：Linear 式克制标题区，无渐变光晕 */
 .graph-intro {
   position: relative;
   isolation: isolate;
-  padding: clamp(18px, 2.2vw, 24px) clamp(20px, 2.5vw, 26px);
-  margin-block-end: 18px;
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-panel);
-  background: var(--color-surface);
-  background-image: var(--color-aurora);
-  box-shadow: var(--shadow-panel);
+  padding: 4px 2px 0;
+  margin-block-end: 14px;
   overflow: hidden;
 }
 
@@ -391,59 +389,66 @@ function locateEdgeFromTable(id: string) {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 7px;
-  color: var(--color-brand);
+  gap: 6px;
+  color: var(--color-muted);
+  font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .graph-kicker span:first-child {
-  inline-size: 7px;
-  block-size: 7px;
+  inline-size: 6px;
+  block-size: 6px;
   border-radius: 50%;
-  background: var(--color-brand-gradient);
+  background: var(--color-brand);
+}
+
+.graph-kicker span:not(:first-child) {
+  color: var(--color-subtle);
 }
 
 .graph-intro h1 {
-  margin: 7px 0 5px;
-  font-size: clamp(22px, 2.2vw, 28px);
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  line-height: 1.25;
+  margin: 6px 0 4px;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
   color: var(--color-ink);
 }
 
 .graph-intro p {
   margin: 0;
-  max-width: 680px;
+  max-width: 640px;
   color: var(--color-muted);
-  font-size: 13.5px;
-  line-height: 1.6;
+  font-size: 13px;
+  line-height: 1.55;
 }
 
 .graph-motif {
   position: absolute;
   z-index: -1;
   inset-block: 0;
-  inset-inline-end: 16px;
-  inline-size: min(32%, 280px);
+  inset-inline-end: 8px;
+  inline-size: min(28%, 220px);
   block-size: 100%;
-  color: var(--color-brand-border);
-  opacity: 0.85;
+  color: var(--color-line-strong);
 }
 
 .motif-nodes {
-  fill: var(--color-surface);
+  fill: var(--color-canvas);
 }
 
+/* 工作区：发丝线外框 + 顶部微高光 */
 .graph-workspace {
+  position: relative;
   min-inline-size: 0;
   border: 1px solid var(--color-line);
-  border-radius: var(--radius-panel);
+  border-radius: var(--radius-card);
   background: var(--color-surface);
-  box-shadow: var(--shadow-panel);
-  overflow: hidden;
+  box-shadow: var(--color-inner-highlight), var(--shadow-panel);
+  overflow: clip;
 }
 
 .graph-caption {
@@ -451,73 +456,79 @@ function locateEdgeFromTable(id: string) {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px clamp(16px, 2.2vw, 22px);
-  border-block-end: 1px solid var(--color-line);
-  background: var(--color-surface);
+  padding: 10px 16px 8px;
 }
 
 .graph-result {
   display: flex;
   min-inline-size: 0;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
 }
 
 .result-icon {
   display: grid;
   flex: none;
   place-items: center;
-  inline-size: 36px;
-  block-size: 36px;
-  border: 1px solid var(--color-brand-border);
-  border-radius: 10px;
-  background: var(--color-brand-soft);
-  color: var(--color-brand);
+  inline-size: 26px;
+  block-size: 26px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight);
+  color: var(--color-ink-secondary);
 }
 
 .result-icon svg {
-  inline-size: 20px;
+  inline-size: 15px;
 }
 
 .graph-result h2 {
   margin: 0;
-  font-size: 15px;
-  line-height: 1.3;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
   color: var(--color-ink);
   overflow-wrap: anywhere;
 }
 
 .graph-result p {
-  margin: 2px 0 0;
+  margin: 1px 0 0;
   color: var(--color-muted);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .graph-scope {
   flex: none;
-  padding: 4px 11px;
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 22px;
+  padding: 0 8px;
   border: 1px solid var(--color-line);
   border-radius: var(--radius-pill);
   background: var(--color-surface-subtle);
-  color: var(--color-ink-secondary);
-  font-size: 12px;
-  font-weight: 600;
+  color: var(--color-muted);
+  font-size: 11.5px;
+  font-weight: 500;
 }
 
+/* 类型筛选芯片：小号胶囊 + 彩色圆点 + 等宽计数 */
 .legend-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 9px clamp(16px, 2.2vw, 22px);
-  border-block-end: 1px solid var(--color-line);
-  background: var(--color-surface-subtle);
+  padding: 2px 16px 10px;
 }
 
 .legend-title {
-  color: var(--color-muted);
-  font-size: 12px;
-  font-weight: 600;
+  margin-inline-end: 2px;
+  color: var(--color-subtle);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .legend-pill,
@@ -525,50 +536,88 @@ function locateEdgeFromTable(id: string) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 10px;
-  border: 1px solid var(--color-line-strong);
+  min-block-size: 24px;
+  padding: 0 9px 0 8px;
+  border: 1px solid var(--color-line);
   border-radius: var(--radius-pill);
-  background: var(--color-surface);
-  color: var(--color-ink-secondary);
+  background: transparent;
+  color: var(--color-muted);
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
-  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+  transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.legend-pill:hover {
+  border-color: var(--color-line-hover);
+  background: var(--color-rail-hover-bg);
+  color: var(--color-ink-secondary);
 }
 
 .legend-pill.active {
-  border-color: var(--color-brand);
-  background: var(--color-brand-soft);
-  color: var(--color-brand);
-  font-weight: 600;
+  border-color: var(--color-line-hover);
+  background: var(--color-rail-active-bg);
+  box-shadow: var(--color-inner-highlight);
+  color: var(--color-ink);
+}
+
+.legend-pill:focus-visible,
+.legend-reset:focus-visible,
+.state-actions button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--color-focus);
 }
 
 .legend-dot {
-  inline-size: 8px;
-  block-size: 8px;
+  flex: none;
+  inline-size: 7px;
+  block-size: 7px;
   border-radius: 50%;
 }
 
 .legend-count {
-  color: var(--color-muted);
+  color: var(--color-subtle);
+  font-family: var(--font-mono);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 
+.legend-pill.active .legend-count {
+  color: var(--color-muted);
+}
+
 .legend-reset {
-  border-color: var(--color-brand-border);
-  color: var(--color-brand);
-  font-weight: 600;
+  border-style: dashed;
+  color: var(--color-muted);
+}
+
+.legend-reset:hover {
+  border-color: var(--color-line-hover);
+  color: var(--color-ink);
+}
+
+/* 内容容器（画布 / 状态 / 数据表 / PyVis）统一细边框圆角 */
+.graph-stage,
+.graph-state,
+.graph-workspace > .graph-tables,
+.graph-workspace > .graph-frame {
+  margin: 0 8px 8px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-panel);
+  overflow: hidden;
 }
 
 .graph-stage {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  background: var(--color-canvas);
 }
 
 .graph-stage.has-inspector {
-  grid-template-columns: minmax(0, 1fr) 340px;
+  grid-template-columns: minmax(0, 1fr) 320px;
 }
 
+/* 加载 / 空 / 错误：简洁克制 */
 .graph-state {
   display: grid;
   place-content: center;
@@ -577,33 +626,36 @@ function locateEdgeFromTable(id: string) {
   min-block-size: clamp(380px, 56vh, 720px);
   min-block-size: clamp(380px, 56dvh, 720px);
   padding: 24px;
+  background: var(--color-canvas);
   text-align: center;
-}
-
-.graph-state--error {
-  background: var(--color-danger-soft);
 }
 
 .state-message {
   display: grid;
   justify-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .state-icon {
   display: grid;
   place-items: center;
-  width: 56px;
-  height: 56px;
-  border: 1px solid var(--color-brand-border);
-  border-radius: 16px;
-  background: var(--color-brand-soft);
-  color: var(--color-brand);
+  width: 40px;
+  height: 40px;
+  margin-block-end: 4px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-panel);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight);
+  color: var(--color-muted);
 }
 
 .state-icon svg {
-  inline-size: 32px;
-  block-size: 32px;
+  inline-size: 22px;
+  block-size: 22px;
+}
+
+.graph-state--loading .state-icon svg {
+  animation: graph-pulse 1.6s ease-in-out infinite;
 }
 
 .graph-state--error .state-icon {
@@ -614,15 +666,16 @@ function locateEdgeFromTable(id: string) {
 
 .graph-state strong {
   color: var(--color-ink);
-  font-size: 16px;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .graph-state p {
-  max-inline-size: 420px;
+  max-inline-size: 400px;
   margin: 0;
   color: var(--color-muted);
-  line-height: 1.6;
-  font-size: 13.5px;
+  line-height: 1.55;
+  font-size: 12.5px;
 }
 
 .state-actions {
@@ -631,23 +684,33 @@ function locateEdgeFromTable(id: string) {
 }
 
 .state-actions button {
-  min-height: 36px;
-  padding-inline: 18px;
-  border: 0;
-  border-radius: var(--radius-pill);
-  color: #ffffff;
-  background: var(--color-brand-gradient);
-  box-shadow: var(--color-brand-glow);
-  font-size: 13px;
-  font-weight: 600;
+  min-height: 28px;
+  padding-inline: 12px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: var(--color-cta-bg);
+  box-shadow: var(--color-cta-shadow);
+  color: var(--color-cta-ink);
+  font-size: 12.5px;
+  font-weight: 500;
   cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.state-actions button:hover {
+  background: var(--color-cta-hover);
 }
 
 .state-actions button.secondary {
-  border: 1px solid var(--color-line-strong);
-  background: var(--color-surface);
-  box-shadow: none;
+  border-color: var(--color-line-strong);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight);
   color: var(--color-ink-secondary);
+}
+
+.state-actions button.secondary:hover {
+  border-color: var(--color-line-hover);
+  color: var(--color-ink);
 }
 
 .empty-graph {
@@ -655,19 +718,36 @@ function locateEdgeFromTable(id: string) {
   place-items: center;
   min-block-size: 240px;
   padding: 20px;
-  margin: 0;
+  margin: 0 8px 8px;
+  border: 1px dashed var(--color-line-strong);
+  border-radius: var(--radius-panel);
   text-align: center;
   color: var(--color-muted);
-  font-size: 14px;
+  font-size: 13px;
 }
 
 .graph-hint {
-  padding: 10px clamp(16px, 2.2vw, 22px);
+  padding: 8px 16px;
   border-block-start: 1px solid var(--color-line);
-  background: var(--color-surface-subtle);
-  color: var(--color-muted);
-  font-size: 12px;
+  color: var(--color-subtle);
+  font-size: 11.5px;
   line-height: 1.5;
+}
+
+@keyframes graph-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .graph-state--loading .state-icon svg {
+    animation: none;
+  }
 }
 
 @media (max-width: 960px) {

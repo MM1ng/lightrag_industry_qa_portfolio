@@ -151,63 +151,76 @@ function search(value = query.value) {
 </template>
 
 <style scoped>
+/* 悬浮薄磨砂工具条：搜索 / 视图切换 / 跳数 / 概览 / 显示设置 */
 .graph-tools {
   container: graph-tools / inline-size;
+  position: sticky;
+  inset-block-start: 8px;
+  z-index: 4;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px 12px;
-  padding: 14px clamp(16px, 2.2vw, 22px);
-  border-block-end: 1px solid var(--color-line);
-  background: var(--color-surface-subtle);
+  gap: 6px 8px;
+  margin: 8px 8px 0;
+  padding: 6px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-panel);
+  background: var(--color-surface-glass);
+  backdrop-filter: blur(14px) saturate(1.25);
+  box-shadow: var(--color-inner-highlight), var(--shadow-floating);
 }
 
 .search-tools {
   display: grid;
-  flex: 1 1 280px;
+  flex: 1 1 260px;
   min-inline-size: 0;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
+  gap: 6px;
 }
 
 .search-field {
   display: flex;
   min-inline-size: 0;
-  min-block-size: 38px;
+  min-block-size: 30px;
   align-items: center;
-  gap: 8px;
-  padding-inline: 12px;
-  border: 1px solid var(--color-line-strong);
+  gap: 7px;
+  padding-inline: 9px;
+  border: 1px solid var(--color-line);
   border-radius: var(--radius-control);
-  background: var(--color-surface);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  background: var(--color-surface-subtle);
+  transition: border-color 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+}
+
+.search-field:hover {
+  border-color: var(--color-line-strong);
 }
 
 .search-field svg,
 .overview-action svg {
   flex: none;
-  inline-size: 16px;
-  block-size: 16px;
+  inline-size: 14px;
+  block-size: 14px;
 }
 
 .search-field svg {
-  color: var(--color-muted);
+  color: var(--color-subtle);
 }
 
 .search-field:focus-within {
-  border-color: var(--color-brand);
-  box-shadow: 0 0 0 3px var(--color-focus);
+  border-color: var(--color-brand-border);
+  background: var(--color-surface);
+  box-shadow: 0 0 0 2px var(--color-focus);
 }
 
 .search-field input {
   inline-size: 100%;
   min-inline-size: 0;
-  min-block-size: 36px;
+  min-block-size: 28px;
   padding: 0;
   border: 0;
   background: transparent;
   color: var(--color-ink);
-  font-size: 13.5px;
+  font-size: 13px;
 }
 
 .search-field input:focus {
@@ -215,61 +228,85 @@ function search(value = query.value) {
 }
 
 .search-field input::placeholder {
-  color: var(--color-muted);
+  color: var(--color-subtle);
 }
 
 .view-tools {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   align-items: center;
   flex-wrap: wrap;
 }
 
+/* Linear 式 segmented control：外框 + 选中项微亮底色 */
 .mode-switch {
   display: inline-flex;
-  padding: 3px;
-  border: 1px solid var(--color-line-strong);
+  gap: 1px;
+  padding: 2px;
+  border: 1px solid var(--color-line);
   border-radius: var(--radius-control);
-  background: var(--color-surface);
+  background: var(--color-surface-subtle);
 }
 
 .mode-btn {
-  min-block-size: 30px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: 7px;
+  min-block-size: 24px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 5px;
   background: transparent;
-  color: var(--color-ink-secondary);
-  font-size: 12.5px;
-  font-weight: 600;
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.mode-btn:hover {
+  color: var(--color-ink-secondary);
 }
 
 .mode-btn.active {
-  background: var(--color-brand-gradient);
-  color: #ffffff;
+  border-color: var(--color-line-strong);
+  background: var(--color-surface-muted);
+  box-shadow: var(--color-inner-highlight);
+  color: var(--color-ink);
+}
+
+.mode-btn:focus-visible,
+.search-action:focus-visible,
+.overview-action:focus-visible,
+.display-settings summary:focus-visible,
+.hop-field select:focus-visible,
+.shortcuts button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--color-focus);
 }
 
 .hop-field {
   display: flex;
-  gap: 6px;
+  gap: 5px;
   align-items: center;
-  color: var(--color-muted);
+  color: var(--color-subtle);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .hop-field select {
-  min-block-size: 38px;
-  padding-inline: 10px;
-  border: 1px solid var(--color-line-strong);
+  min-block-size: 30px;
+  padding-inline: 8px 4px;
+  border: 1px solid var(--color-line);
   border-radius: var(--radius-control);
-  background: var(--color-surface);
-  color: var(--color-ink);
-  font-size: 13px;
-  font-weight: 600;
+  background: var(--color-surface-subtle);
+  color: var(--color-ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.hop-field select:hover {
+  border-color: var(--color-line-strong);
 }
 
 .search-action,
@@ -279,37 +316,43 @@ function search(value = query.value) {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-block-size: 38px;
-  padding-inline: 14px;
+  min-block-size: 30px;
+  padding-inline: 11px;
   border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-control);
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, filter 0.15s ease;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
+/* 主按钮：高对比反色 */
 .search-action {
-  border: 0;
-  background: var(--color-brand-gradient);
-  box-shadow: var(--color-brand-glow);
-  color: #ffffff;
+  border-color: transparent;
+  background: var(--color-cta-bg);
+  box-shadow: var(--color-cta-shadow);
+  color: var(--color-cta-ink);
 }
 
 .search-action:hover {
-  filter: brightness(1.06);
+  background: var(--color-cta-hover);
 }
 
-.overview-action {
-  background: var(--color-surface);
+/* 次级按钮：发丝线 + 微高光 */
+.overview-action,
+.display-settings summary {
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight);
   color: var(--color-ink-secondary);
 }
 
 .overview-action:hover,
-.display-settings summary:hover {
-  border-color: var(--color-brand-border);
-  background: var(--color-brand-soft);
-  color: var(--color-brand);
+.display-settings summary:hover,
+.display-settings[open] summary {
+  border-color: var(--color-line-hover);
+  background: var(--color-surface-muted);
+  color: var(--color-ink);
 }
 
 .display-settings {
@@ -317,9 +360,11 @@ function search(value = query.value) {
 }
 
 .display-settings summary {
-  background: var(--color-surface);
-  color: var(--color-ink-secondary);
   list-style: none;
+}
+
+.display-settings summary::-webkit-details-marker {
+  display: none;
 }
 
 .label-options {
@@ -329,21 +374,29 @@ function search(value = query.value) {
   inset-inline-end: 0;
   inline-size: max-content;
   display: grid;
-  gap: 7px;
-  padding: 11px 13px;
+  gap: 2px;
+  padding: 4px;
   border: 1px solid var(--color-line-strong);
-  border-radius: 12px;
-  background: var(--color-surface);
-  box-shadow: var(--shadow-overlay);
+  border-radius: var(--radius-panel);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight), var(--shadow-overlay);
 }
 
 .label-options label {
   display: flex;
   align-items: center;
-  gap: 7px;
-  font-size: 13px;
+  gap: 8px;
+  min-block-size: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
   color: var(--color-ink-secondary);
   cursor: pointer;
+}
+
+.label-options label:hover {
+  background: var(--color-rail-hover-bg);
+  color: var(--color-ink);
 }
 
 .label-options input {
@@ -351,31 +404,39 @@ function search(value = query.value) {
   accent-color: var(--color-brand);
 }
 
+/* 常用实体：幽灵小芯片 */
 .shortcuts {
   display: flex;
   flex: 0 0 100%;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  color: var(--color-muted);
-  font-size: 12px;
+  gap: 4px;
+  padding: 2px 2px 0;
+  color: var(--color-subtle);
+  font-size: 11.5px;
+}
+
+.shortcuts > span {
+  margin-inline-end: 4px;
 }
 
 .shortcuts button {
-  min-block-size: 27px;
-  padding: 2px 11px;
-  border: 1px solid var(--color-brand-border);
+  min-block-size: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--color-line);
   border-radius: var(--radius-pill);
-  background: var(--color-brand-soft);
-  color: var(--color-brand);
-  font-size: 12px;
-  font-weight: 600;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 11.5px;
+  font-weight: 500;
   cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
 .shortcuts button:hover {
-  background: var(--color-brand-soft-hover);
+  border-color: var(--color-line-hover);
+  background: var(--color-rail-hover-bg);
+  color: var(--color-ink);
 }
 
 @container graph-tools (inline-size < 460px) {

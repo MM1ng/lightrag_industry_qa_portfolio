@@ -44,6 +44,7 @@ type TokenProvider = () => string | null
 
 export type QueryStreamHandlers = {
   onStage?: (stage: string) => void
+  onThinking?: (text: string) => void
   onDelta?: (text: string) => void
   signal?: AbortSignal
   enableThinking?: boolean
@@ -52,6 +53,7 @@ export type QueryStreamHandlers = {
 
 type QueryStreamEvent =
   | { type: 'stage'; stage: string }
+  | { type: 'thinking'; text: string }
   | { type: 'delta'; text: string }
   | { type: 'final'; payload: unknown }
   | { type: 'error'; code: string; message: string }
@@ -157,6 +159,7 @@ export class ApiClient {
           if (dataLine) {
             const event = JSON.parse(dataLine.slice(6)) as QueryStreamEvent
             if (event.type === 'delta') handlers.onDelta?.(event.text)
+            else if (event.type === 'thinking') handlers.onThinking?.(event.text)
             else if (event.type === 'stage') handlers.onStage?.(event.stage)
             else if (event.type === 'final') {
               finalPayload = event.payload
@@ -520,5 +523,7 @@ function projectPublicQueryResult(result: QueryResult): QueryResult {
     evidence: result.evidence.map(({ evidence_id, citation_id, document_name, document_id, page, generation_id, section_path, excerpt, relevance_label }) => ({ evidence_id, citation_id, document_name, document_id, page, generation_id, section_path, excerpt, relevance_label })),
     partial_reason: result.partial_reason,
     latency_ms: result.latency_ms,
+    ...(result.thinking_content !== undefined ? { thinking_content: result.thinking_content } : {}),
+    ...(result.thinking_ms !== undefined ? { thinking_ms: result.thinking_ms } : {}),
   }
 }

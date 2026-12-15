@@ -95,4 +95,38 @@ describe('AnswerMessage', () => {
 
     expect(wrapper.emitted('selectCitation')).toEqual([['cite_2']])
   })
+
+  it('auto-expands live thinking and collapses finalized thinking until toggled', async () => {
+    const liveWrapper = mount(AnswerMessage, {
+      props: {
+        message: {
+          id: 'p1',
+          role: 'pending',
+          stage: 'thinking',
+          text: '',
+          thinkingText: '先核对手册第 12 页参数。',
+          thinkingDurationMs: 1200,
+        },
+      },
+    })
+    expect(liveWrapper.find('.thinking-body').text()).toContain('先核对手册第 12 页参数。')
+    expect(liveWrapper.get('.thinking-toggle').attributes('aria-expanded')).toBe('true')
+    expect(liveWrapper.get('.thinking-toggle').text()).toContain('1.2')
+
+    const doneWrapper = mount(AnswerMessage, {
+      props: {
+        message: message({
+          answer: '支持 32 个 DDR5 插槽。[1]',
+          citations,
+          thinking_content: '内部核验：文档明确标注 32 个 DIMM 插槽。',
+          thinking_ms: 1500,
+        }),
+      },
+    })
+    expect(doneWrapper.find('.thinking-body').exists()).toBe(false)
+    expect(doneWrapper.get('.thinking-toggle').text()).toContain('1.5')
+
+    await doneWrapper.get('.thinking-toggle').trigger('click')
+    expect(doneWrapper.find('.thinking-body').text()).toContain('内部核验：文档明确标注 32 个 DIMM 插槽。')
+  })
 })

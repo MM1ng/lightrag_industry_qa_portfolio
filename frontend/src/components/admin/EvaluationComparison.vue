@@ -56,68 +56,84 @@ const { t } = useI18n()
 </template>
 
 <style scoped>
+/* 版本对比面板 */
 .comparison {
-  padding: 20px;
-  border: 1px solid var(--color-line);
+  padding: 16px;
+  border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-panel);
   background: var(--color-surface);
-  box-shadow: var(--shadow-panel);
+  box-shadow: var(--color-inner-highlight), var(--shadow-panel);
 }
 
 .section-head {
   display: flex;
   justify-content: space-between;
   gap: 16px;
-  align-items: flex-start;
+  align-items: center;
 }
 
 .eyebrow {
-  color: var(--color-cobalt);
+  color: var(--color-subtle);
   font-family: var(--font-mono);
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: 500;
   letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 h2 {
-  margin: 4px 0 0;
-  font-size: 18px;
+  margin: 3px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--color-ink);
 }
 
+/* 状态胶囊：小圆点 + 文字 */
 .compare-status {
-  padding: 4px 10px;
-  border: 1px solid transparent;
-  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 9px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-pill);
+  color: var(--color-ink-secondary);
   font-size: 11.5px;
-  font-weight: 700;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
-.comparable {
-  border-color: var(--color-success-border);
-  color: var(--color-success);
-  background: var(--color-success-soft);
+.compare-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-subtle);
 }
 
-.not_comparable {
-  border-color: var(--color-amber-border);
-  color: var(--color-amber);
-  background: var(--color-amber-soft);
+.comparable::before {
+  background: var(--color-success);
+}
+
+.not_comparable::before {
+  background: var(--color-amber);
 }
 
 .compare-grid {
   display: grid;
   grid-template-columns: 1fr 0.7fr 1fr;
-  gap: 12px;
-  margin-top: 16px;
+  gap: 8px;
+  margin-top: 14px;
 }
 
 .generation-box,
 .delta-box {
-  padding: 14px;
+  padding: 12px 14px;
   border: 1px solid var(--color-line);
   border-radius: var(--radius-control);
   background: var(--color-surface-subtle);
+  box-shadow: var(--color-inner-highlight);
 }
 
 .generation-box span,
@@ -125,39 +141,50 @@ h2 {
   display: block;
   color: var(--color-muted);
   font-size: 11.5px;
+  font-weight: 500;
 }
 
 strong {
   display: block;
-  margin-top: 8px;
+  margin-top: 6px;
   color: var(--color-ink);
-  font-size: 14.5px;
+  font-size: 13px;
+  font-weight: 500;
   overflow-wrap: anywhere;
+}
+
+.delta-box strong {
+  font-size: 20px;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
 }
 
 small {
   display: block;
-  margin-top: 6px;
-  color: var(--color-muted);
-  font-size: 12px;
+  margin-top: 4px;
+  color: var(--color-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
 }
 
+/* 不可对比说明：中性底 + 琥珀左侧细线 */
 .notice {
   margin: 12px 0 0;
-  padding: 12px 14px;
-  border: 1px solid var(--color-amber-border);
+  padding: 10px 12px;
+  border: 1px solid var(--color-line);
+  border-left: 2px solid var(--color-amber);
   border-radius: var(--radius-control);
-  color: var(--color-amber);
-  background: var(--color-amber-soft);
-  font-size: 13px;
+  color: var(--color-ink-secondary);
+  background: var(--color-surface-subtle);
+  font-size: 12.5px;
   line-height: 1.55;
 }
 
 .compare-context {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 14px;
+  gap: 6px;
+  margin-top: 12px;
 }
 
 .compare-chip {
@@ -165,17 +192,17 @@ small {
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
-  padding: 6px 10px;
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-control);
-  background: var(--color-surface-subtle);
+  padding: 4px 9px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-pill);
+  background: transparent;
   color: var(--color-muted);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 .compare-chip code {
   color: var(--color-ink);
-  font-size: 12px;
+  font-size: 11.5px;
   overflow-wrap: anywhere;
 }
 

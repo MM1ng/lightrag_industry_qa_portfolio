@@ -7,7 +7,7 @@
   margin-inline: auto;
 }
 
-/* 统一页面标题区：通透现代 AI Console 风格 */
+/* Linear 精密页面标题区 */
 .page-content .heading,
 .page-content .page-heading {
   display: flex;
@@ -15,8 +15,8 @@
   align-items: flex-end;
   justify-content: space-between;
   gap: 14px 20px;
-  padding-bottom: 18px;
-  margin-bottom: 24px;
+  padding-bottom: 16px;
+  margin-bottom: 22px;
   border-bottom: 1px solid var(--color-line);
 }
 
@@ -27,10 +27,10 @@
 
 .page-content .heading h1,
 .page-content .page-heading h1 {
-  margin: 6px 0 6px;
-  font-size: clamp(24px, 2.4vw, 30px);
-  font-weight: 700;
-  letter-spacing: -0.025em;
+  margin: 5px 0 6px;
+  font-size: clamp(22px, 2.2vw, 27px);
+  font-weight: 600;
+  letter-spacing: -0.03em;
   line-height: 1.2;
   color: var(--color-ink);
 }
@@ -39,7 +39,7 @@
 .page-content .page-heading p {
   margin: 0;
   color: var(--color-muted);
-  font-size: 13.5px;
+  font-size: 13px;
   line-height: 1.6;
 }
 
@@ -50,19 +50,19 @@
   color: var(--color-brand);
   font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
-/* 统一面板、表格与工具栏 */
+/* Linear Issues 风格面板、表格与工具栏 */
 .page-content .table-wrap {
   max-width: 100%;
   overflow-x: auto;
-  border: 1px solid var(--color-line);
+  border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-panel);
   background: var(--color-surface);
-  box-shadow: var(--shadow-panel);
+  box-shadow: var(--color-inner-highlight), var(--shadow-panel);
 }
 
 .page-content .table-wrap table {
@@ -73,19 +73,19 @@
 }
 
 .page-content .table-wrap th {
-  padding: 12px 16px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--color-line);
   background: var(--color-surface-subtle);
   color: var(--color-muted);
-  font-size: 11.5px;
-  font-weight: 700;
+  font-size: 11px;
+  font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   white-space: nowrap;
 }
 
 .page-content .table-wrap td {
-  padding: 13px 16px;
+  padding: 11px 14px;
   border-bottom: 1px solid var(--color-line);
   vertical-align: top;
   color: var(--color-ink-secondary);
@@ -99,61 +99,61 @@
   background: var(--color-hover-row);
 }
 
-/* 统一标准按钮与表单控件 */
+/* Linear 锐利标准按钮与控件 */
 .page-content .refresh,
 .page-content .select,
 .page-content .retry {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 38px;
-  padding: 0 15px;
+  min-height: 34px;
+  padding: 0 13px;
   border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-control);
   color: var(--color-ink-secondary);
-  background: var(--color-surface);
-  font-size: 13px;
-  font-weight: 600;
-  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.16s ease;
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .page-content .refresh:enabled:hover,
 .page-content .select:enabled:hover,
 .page-content .retry:enabled:hover {
-  background: var(--color-brand-soft);
-  border-color: var(--color-brand-border);
-  color: var(--color-brand);
+  background: var(--color-surface-muted);
+  border-color: var(--color-line-hover);
+  color: var(--color-ink);
 }
 
 .page-content .refresh:disabled,
 .page-content .select:disabled,
 .page-content .retry:disabled {
-  opacity: 0.52;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
-/* 文件上传按钮：硅基流动电光紫渐变 CTA */
+/* 文件上传主按钮：Linear 高对比单色反色 CTA */
 .page-content .upload {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 38px;
-  padding: 0 17px;
+  min-height: 34px;
+  padding: 0 15px;
   border: 0;
   border-radius: var(--radius-control);
-  color: #ffffff;
-  background: var(--color-brand-gradient);
-  box-shadow: var(--color-brand-glow);
-  font-size: 13px;
+  color: var(--color-cta-ink);
+  background: var(--color-cta-bg);
+  box-shadow: var(--color-cta-shadow);
+  font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: filter 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+  transition: background-color 0.14s ease, transform 0.14s ease;
 }
 
 .page-content .upload:hover {
-  filter: brightness(1.06);
-  transform: translateY(-1px);
+  background: var(--color-cta-hover);
 }
 
 .page-content .upload input {
@@ -166,23 +166,34 @@
 }
 
 .page-content .upload:focus-within {
-  outline: 3px solid var(--color-focus);
+  outline: 2px solid var(--color-brand);
   outline-offset: 2px;
+}
+
+/* 后台页面原生下拉框：去掉浏览器默认三角，统一为细线箭头（深浅主题通用的中性灰） */
+.page-content select:not([multiple]) {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 28px !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%238A8F98' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 8 4 4 4-4'/%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 9px center !important;
+  background-size: 13px 13px !important;
 }
 
 /* 统一空状态与错误反馈 */
 .page-content .empty,
 .page-content .state {
-  padding: 22px;
-  border: 1px solid var(--color-line);
+  padding: 20px;
+  border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-panel);
   background: var(--color-surface);
   color: var(--color-muted);
-  font-size: 13.5px;
+  font-size: 13px;
 }
 
 .page-content .error {
-  padding: 13px 16px;
+  padding: 12px 15px;
   border: 1px solid var(--color-danger-border);
   border-radius: var(--radius-control);
   background: var(--color-danger-soft);
@@ -192,9 +203,9 @@
 
 .page-content .toolbar {
   background: var(--color-surface);
-  border-color: var(--color-line);
+  border-color: var(--color-line-strong);
   border-radius: var(--radius-panel);
-  box-shadow: var(--shadow-panel);
+  box-shadow: var(--color-inner-highlight), var(--shadow-panel);
 }
 
 .page-content :is(.heading, .page-heading, .toolbar) > * {

@@ -35,6 +35,16 @@ function answerSummary(row: EvaluationQuestion): string {
   if (row.answer_sha256) return t('evalQuestions.ansDigest', { hash: String(row.answer_sha256).slice(0, 12) })
   return t('evalQuestions.ansEmpty')
 }
+
+// 结果胶囊色调：仅用于小圆点颜色
+function answerTone(status: unknown): 'success' | 'warning' | 'danger' | 'neutral' {
+  const s = String(status ?? '').toLowerCase()
+  if (!s || s === 'unknown') return 'neutral'
+  if (/(fail|error|wrong|hallucin)/.test(s)) return 'danger'
+  if (/(refus|reject|no_evidence|insufficient|partial)/.test(s)) return 'warning'
+  if (/(answer|ok|pass|success|match|grounded)/.test(s)) return 'success'
+  return 'neutral'
+}
 </script>
 
 <template>
@@ -71,7 +81,7 @@ function answerSummary(row: EvaluationQuestion): string {
             <th scope="col">{{ t('evalQuestions.colQuery') }}</th>
             <th scope="col">{{ t('evalQuestions.colType') }}</th>
             <th scope="col">{{ t('evalQuestions.colResult') }}</th>
-            <th scope="col">{{ t('evalQuestions.colCitation') }}</th>
+            <th scope="col" class="num">{{ t('evalQuestions.colCitation') }}</th>
             <th scope="col">{{ t('evalQuestions.colTrace') }}</th>
             <th scope="col"><span class="sr-only">{{ t('evalQuestions.colDetail') }}</span></th>
           </tr>
@@ -83,11 +93,18 @@ function answerSummary(row: EvaluationQuestion): string {
               <td>{{ item.row.query ?? item.row.question }}</td>
               <td class="mono">{{ item.row.expects_evidence ? 'positive' : 'negative' }}</td>
               <td>
-                <span class="pill">{{ item.row.answer_status ?? (item.row.negative_case_passed ? 'refused' : 'unknown') }}</span>
+                <span
+                  class="pill"
+                  :class="`pill--${answerTone(item.row.answer_status ?? (item.row.negative_case_passed ? 'refused' : 'unknown'))}`"
+                >{{ item.row.answer_status ?? (item.row.negative_case_passed ? 'refused' : 'unknown') }}</span>
               </td>
-              <td class="mono">{{ item.row.citation_trace?.length ?? 0 }}</td>
-              <td>{{ item.row.trace_complete ? t('evalQuestions.traceComplete') : t('evalQuestions.traceMissing') }}</td>
+              <td class="mono num">{{ item.row.citation_trace?.length ?? 0 }}</td>
               <td>
+                <span class="pill" :class="item.row.trace_complete ? 'pill--success' : 'pill--warning'">
+                  {{ item.row.trace_complete ? t('evalQuestions.traceComplete') : t('evalQuestions.traceMissing') }}
+                </span>
+              </td>
+              <td class="col-detail">
                 <button
                   type="button"
                   class="detail"
@@ -127,12 +144,13 @@ function answerSummary(row: EvaluationQuestion): string {
 </template>
 
 <style scoped>
+/* 题目明细：紧凑 Issues 表格 */
 .questions {
-  padding: 20px;
-  border: 1px solid var(--color-line);
+  padding: 16px;
+  border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-panel);
   background: var(--color-surface);
-  box-shadow: var(--shadow-panel);
+  box-shadow: var(--color-inner-highlight), var(--shadow-panel);
 }
 
 .section-head {
@@ -143,55 +161,83 @@ function answerSummary(row: EvaluationQuestion): string {
 }
 
 .eyebrow {
-  color: var(--color-cobalt);
+  color: var(--color-subtle);
   font-family: var(--font-mono);
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: 500;
   letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 h2 {
-  margin: 4px 0 0;
-  font-size: 18px;
+  margin: 3px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--color-ink);
 }
 
+/* 过滤器：segmented control */
 .filters {
-  display: flex;
-  gap: 6px;
+  display: inline-flex;
   flex-wrap: wrap;
-}
-
-.filters button,
-.detail {
-  min-height: 32px;
-  padding: 0 10px;
+  gap: 2px;
+  padding: 2px;
   border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-control);
-  color: var(--color-ink-secondary);
-  background: var(--color-surface);
+  background: var(--color-surface-subtle);
+}
+
+.filters button {
+  min-height: 24px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--color-muted);
+  background: transparent;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 
 .filters button.active {
-  color: #ffffff;
-  border-color: var(--color-cobalt);
-  background: var(--color-cobalt);
+  color: var(--color-ink);
+  border-color: var(--color-line-strong);
+  background: var(--color-surface-muted);
+  box-shadow: var(--color-inner-highlight);
 }
 
-.filters button:not(.active):hover,
+.filters button:not(.active):hover {
+  color: var(--color-ink-secondary);
+  background: var(--color-hover-row);
+}
+
+.detail {
+  min-height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-control);
+  color: var(--color-ink-secondary);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
 .detail:hover {
-  color: var(--color-cobalt);
-  border-color: var(--color-cobalt-border);
-  background: var(--color-cobalt-soft);
+  color: var(--color-ink);
+  border-color: var(--color-line-hover);
+  background: var(--color-surface-muted);
 }
 
 .table-wrap {
   overflow: auto;
-  margin-top: 16px;
+  margin-top: 14px;
   border: 1px solid var(--color-line);
   border-radius: var(--radius-control);
+  box-shadow: none;
 }
 
 table {
@@ -202,40 +248,92 @@ table {
 
 th,
 td {
-  padding: 11px 12px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--color-line);
   text-align: left;
-  vertical-align: top;
+  vertical-align: middle;
   font-size: 12.5px;
 }
 
 th {
+  padding-block: 7px;
   background: var(--color-surface-subtle);
   color: var(--color-muted);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 500;
   letter-spacing: 0.04em;
   text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+td.mono {
+  font-size: 12px;
+}
+
+.col-detail {
+  text-align: right;
 }
 
 .row-id {
-  font-weight: 700;
+  font-weight: 500;
   color: var(--color-ink);
+  white-space: nowrap;
 }
 
+/* 状态胶囊：小圆点 + 文字 */
 .pill {
-  display: inline-block;
-  padding: 2px 8px;
-  border: 1px solid var(--color-line);
-  border-radius: 999px;
-  background: var(--color-surface-subtle);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-pill);
+  background: transparent;
   color: var(--color-ink-secondary);
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
-.changed {
-  background: var(--color-amber-soft);
+.pill::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-subtle);
+}
+
+.pill--success::before {
+  background: var(--color-success);
+}
+
+.pill--warning::before {
+  background: var(--color-amber);
+}
+
+.pill--danger {
+  border-color: var(--color-danger-border);
+  color: var(--color-danger);
+}
+
+.pill--danger::before {
+  background: var(--color-danger);
+}
+
+/* 有变化的行：左侧琥珀细线，而非大面积底色 */
+.changed td:first-child {
+  box-shadow: inset 2px 0 0 var(--color-amber);
+}
+
+.changed td {
+  background: var(--color-hover-row);
 }
 
 .detail-row td {
@@ -243,21 +341,26 @@ th {
 }
 
 .detail-content {
-  padding: 16px;
+  padding: 14px 16px;
   background: var(--color-surface-subtle);
-  border-top: 1px solid var(--color-line);
 }
 
 .detail-content h3 {
-  margin: 0 0 10px;
-  font-size: 14px;
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--color-ink);
 }
 
 .detail-content p {
-  margin: 6px 0;
+  margin: 5px 0;
   line-height: 1.6;
   color: var(--color-ink-secondary);
+}
+
+.detail-content p strong {
+  color: var(--color-muted);
+  font-weight: 500;
 }
 
 .detail-content details {
@@ -266,8 +369,13 @@ th {
 
 .detail-content summary {
   cursor: pointer;
-  color: var(--color-cobalt);
-  font-weight: 600;
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.detail-content summary:hover {
+  color: var(--color-ink);
 }
 
 .detail-content pre {
@@ -283,11 +391,12 @@ th {
 }
 
 .empty-box {
-  margin-top: 16px;
-  padding: 18px;
+  margin-top: 14px;
+  padding: 16px;
+  border: 1px dashed var(--color-line-strong);
   border-radius: var(--radius-control);
   color: var(--color-muted);
-  background: var(--color-surface-subtle);
+  font-size: 13px;
 }
 
 .sr-only {

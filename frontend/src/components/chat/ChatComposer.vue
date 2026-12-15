@@ -299,26 +299,26 @@ function onEnter(event: KeyboardEvent) {
 
 <style scoped>
 .composer {
-  padding: 14px 16px 12px;
+  padding: 12px 12px 10px 14px;
   border: 1px solid var(--color-line-strong);
-  border-radius: 20px;
-  background: var(--color-surface);
-  box-shadow: var(--shadow-floating);
-  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+  border-radius: var(--radius-card);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight), var(--shadow-floating);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
 .composer:focus-within {
-  border-color: var(--color-brand);
-  box-shadow: 0 0 0 4px var(--color-focus), var(--shadow-floating);
+  border-color: var(--color-line-hover);
+  box-shadow: var(--color-inner-highlight), 0 0 0 3px var(--color-focus), var(--shadow-floating);
 }
 
 textarea {
   display: block;
   width: 100%;
-  min-height: 60px;
+  min-height: 56px;
   max-height: 200px;
   resize: none;
-  padding: 2px 4px 10px;
+  padding: 2px 2px 8px;
   border: 0;
   border-radius: 0;
   color: var(--color-ink);
@@ -332,11 +332,11 @@ textarea:focus {
 }
 
 textarea::placeholder {
-  color: var(--color-muted);
+  color: var(--color-subtle);
 }
 
 textarea:disabled {
-  opacity: 0.6;
+  opacity: 0.55;
   cursor: not-allowed;
 }
 
@@ -346,7 +346,7 @@ textarea:disabled {
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
-  padding-top: 10px;
+  padding-top: 8px;
   border-top: 1px solid var(--color-line);
 }
 
@@ -357,7 +357,8 @@ textarea:disabled {
 
 .composer-hints small {
   display: block;
-  color: var(--color-muted);
+  text-wrap: pretty;
+  color: var(--color-subtle);
   font-size: 11.5px;
   line-height: 1.45;
 }
@@ -366,20 +367,20 @@ textarea:disabled {
   margin: 0;
   color: var(--color-brand);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .composer-error {
   margin: 0;
   color: var(--color-danger);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .composer-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   margin-inline-start: auto;
 }
 
@@ -395,70 +396,74 @@ textarea:disabled {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 36px;
-  padding: 0 14px;
-  border-radius: var(--radius-pill);
-  font-size: 12.5px;
-  font-weight: 600;
-  transition: background-color 0.16s ease, border-color 0.16s ease, filter 0.16s ease, transform 0.16s ease;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 .mode-toggle,
 .thinking-toggle,
 .mic {
   border: 1px solid var(--color-line-strong);
-  color: var(--color-ink-secondary);
-  background: var(--color-surface-subtle);
+  color: var(--color-muted);
+  background: var(--color-surface);
 }
 
 .mode-toggle svg,
 .mic svg {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
 }
 
 .mode-caret {
-  font-size: 10px;
+  font-size: 9px;
   line-height: 1;
-  opacity: 0.75;
+  opacity: 0.7;
 }
 
 .mode-toggle:enabled:hover,
 .thinking-toggle:enabled:hover,
 .mic:enabled:hover {
-  border-color: var(--color-brand-border);
-  background: var(--color-brand-soft);
-  color: var(--color-brand);
+  border-color: var(--color-line-hover);
+  color: var(--color-ink);
 }
 
 .mode-toggle--active,
 .thinking-toggle--active {
   border-color: var(--color-brand-border);
   background: var(--color-brand-soft);
+  color: var(--color-ink);
+}
+
+.thinking-toggle--active span:first-child {
   color: var(--color-brand);
 }
 
 .mode-toggle:disabled,
 .thinking-toggle:disabled,
 .mic:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
 .mode-tooltip,
 .mode-popover {
   position: absolute;
-  bottom: calc(100% + 10px);
+  bottom: calc(100% + 8px);
   right: 0;
   z-index: 40;
   border: 1px solid var(--color-line-strong);
-  border-radius: 14px;
-  background: var(--color-surface);
-  box-shadow: var(--shadow-floating);
+  border-radius: var(--radius-panel);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight), var(--shadow-overlay);
 }
 
 .mode-tooltip {
-  width: min(290px, calc(100vw - 48px));
+  width: min(280px, calc(100vw - 48px));
   padding: 10px 12px;
   pointer-events: none;
 }
@@ -472,13 +477,16 @@ textarea:disabled {
   color: var(--color-ink);
 }
 
-.mode-tooltip-title span {
-  padding: 1px 6px;
-  border-radius: 6px;
-  background: var(--color-brand-soft);
-  color: var(--color-brand);
-  font-size: 11px;
+.mode-tooltip-title strong {
   font-weight: 600;
+}
+
+.mode-tooltip-title span {
+  padding: 1px 5px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 4px;
+  color: var(--color-muted);
+  font-size: 10.5px;
 }
 
 .mode-tooltip p {
@@ -490,19 +498,19 @@ textarea:disabled {
 
 .mode-tooltip-hint {
   display: block;
-  color: var(--color-muted);
+  color: var(--color-subtle);
   font-size: 11px;
 }
 
 .mode-popover {
-  width: min(370px, calc(100vw - 40px));
+  width: min(360px, calc(100vw - 40px));
   max-height: min(368px, calc(100vh - 96px));
   overflow-y: auto;
-  padding: 6px;
+  padding: 5px;
 }
 
 .mode-popover--down {
-  top: calc(100% + 10px);
+  top: calc(100% + 8px);
   bottom: auto;
 }
 
@@ -511,44 +519,43 @@ textarea:disabled {
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 8px 7px;
+  padding: 6px 9px 8px;
   border-bottom: 1px solid var(--color-line);
   margin-bottom: 4px;
 }
 
 .mode-popover-head strong {
   color: var(--color-ink);
-  font-size: 12.5px;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .mode-popover-head span {
-  color: var(--color-muted);
+  color: var(--color-subtle);
   font-size: 11px;
 }
 
 .mode-option {
   display: block;
   width: 100%;
-  padding: 6px 10px;
+  padding: 7px 9px;
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: transparent;
   text-align: left;
-  transition: background-color 0.14s ease, border-color 0.14s ease;
+  transition: background-color 0.1s ease;
 }
 
 .mode-option + .mode-option {
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
 .mode-option:hover {
-  background: var(--color-surface-subtle);
-  border-color: var(--color-line);
+  background: var(--color-rail-hover-bg);
 }
 
 .mode-option--selected {
-  background: var(--color-brand-soft);
-  border-color: var(--color-brand-border);
+  background: var(--color-rail-active-bg);
 }
 
 .mode-option-top {
@@ -556,7 +563,7 @@ textarea:disabled {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 3px;
+  margin-bottom: 2px;
 }
 
 .mode-option-title {
@@ -567,37 +574,37 @@ textarea:disabled {
   color: var(--color-ink);
 }
 
-.mode-code {
-  padding: 1px 6px;
-  border-radius: 5px;
-  background: var(--color-surface-subtle);
-  color: var(--color-ink-secondary);
-  font-size: 11px;
+.mode-option-title strong {
+  font-weight: 500;
 }
 
-.mode-option--selected .mode-code {
-  background: var(--color-surface);
-  color: var(--color-brand);
+.mode-code {
+  padding: 0 5px;
+  border: 1px solid var(--color-line);
+  border-radius: 4px;
+  color: var(--color-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
 }
 
 .mode-badge {
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--color-brand-soft);
+  padding: 0 6px;
+  border: 1px solid var(--color-brand-border);
+  border-radius: 4px;
   color: var(--color-brand);
-  font-size: 10.5px;
-  font-weight: 700;
+  font-size: 10px;
+  font-weight: 500;
 }
 
 .mode-check {
   color: var(--color-brand);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 700;
 }
 
 .mode-option-tip {
   margin: 0;
-  color: var(--color-ink-secondary);
+  color: var(--color-muted);
   font-size: 11.5px;
   line-height: 1.45;
 }
@@ -610,19 +617,19 @@ textarea:disabled {
 
 .send {
   border: 0;
-  padding: 0 18px;
-  color: #ffffff;
-  background: var(--color-brand-gradient);
-  box-shadow: var(--color-brand-glow);
+  padding: 0 13px;
+  color: var(--color-cta-ink);
+  background: var(--color-cta-bg);
+  box-shadow: var(--color-cta-shadow);
+  font-weight: 600;
 }
 
 .send:enabled:hover {
-  filter: brightness(1.06);
-  transform: translateY(-1px);
+  background: var(--color-cta-hover);
 }
 
 .send:disabled {
-  opacity: 0.45;
+  opacity: 0.35;
   box-shadow: none;
   cursor: not-allowed;
 }
@@ -635,8 +642,6 @@ textarea:disabled {
 }
 
 .send--stop:hover {
-  filter: none;
-  transform: none;
   background: var(--color-danger-soft-hover);
 }
 

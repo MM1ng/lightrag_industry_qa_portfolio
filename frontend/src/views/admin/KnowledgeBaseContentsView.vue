@@ -35,6 +35,15 @@ const statusLabels = computed<Record<string, string>>(() => ({
   done: t('docStatus.done'),
 }))
 
+// 状态胶囊色调：仅决定小圆点颜色，不改变文案
+function statusTone(status: string | null | undefined): 'success' | 'warning' | 'danger' | 'neutral' {
+  if (!status) return 'neutral'
+  if (['indexed', 'active', 'done', 'parsed'].includes(status)) return 'success'
+  if (['pending', 'parsing', 'indexing', 'uploaded'].includes(status)) return 'warning'
+  if (status === 'failed') return 'danger'
+  return 'neutral'
+}
+
 async function loadPage(nextOffset: number) {
   inFlight?.abort()
   const controller = new AbortController()
@@ -114,8 +123,8 @@ onBeforeUnmount(() => inFlight?.abort())
             <tr>
               <th scope="col">{{ t('adminContents.colName') }}</th>
               <th scope="col">{{ t('adminContents.colStatus') }}</th>
-              <th scope="col">{{ t('adminContents.colPages') }}</th>
-              <th scope="col">{{ t('adminContents.colChunks') }}</th>
+              <th scope="col" class="num">{{ t('adminContents.colPages') }}</th>
+              <th scope="col" class="num">{{ t('adminContents.colChunks') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -134,13 +143,13 @@ onBeforeUnmount(() => inFlight?.abort())
                 <small class="mono">{{ t('adminContents.version', { version: doc.version }) }}</small>
               </th>
               <td>
-                <span class="status-pill" :class="{ 'status-pill--fail': doc.status === 'failed' }">
+                <span class="status-pill" :class="[`status-pill--${statusTone(doc.status)}`, { 'status-pill--fail': doc.status === 'failed' }]">
                   {{ statusLabels[doc.status] ?? doc.status }}
                 </span>
                 <small v-if="doc.index_status">{{ t('adminContents.indexLabel', { status: statusLabels[doc.index_status] ?? doc.index_status }) }}</small>
               </td>
-              <td class="mono">{{ doc.page_count ?? '—' }}</td>
-              <td class="mono">{{ doc.child_chunk_count ?? '—' }}</td>
+              <td class="mono num">{{ doc.page_count ?? '—' }}</td>
+              <td class="mono num">{{ doc.child_chunk_count ?? '—' }}</td>
             </tr>
           </tbody>
         </table>
@@ -172,52 +181,72 @@ onBeforeUnmount(() => inFlight?.abort())
 </template>
 
 <style scoped>
+/* 次级按钮与返回链接：Linear 细边框控件 */
 .back,
 .secondary {
   display: inline-flex;
   align-items: center;
-  min-height: 36px;
-  padding: 0 12px;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 11px;
   border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-control);
   color: var(--color-ink-secondary);
-  background: var(--color-surface);
-  font-size: 13px;
-  font-weight: 600;
+  background: var(--color-surface-elevated);
+  box-shadow: var(--color-inner-highlight);
+  font-size: 12.5px;
+  font-weight: 500;
   text-decoration: none;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .back {
   margin-bottom: 14px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  padding-left: 6px;
+  color: var(--color-muted);
 }
 
 .back:hover,
 .secondary:enabled:hover {
-  background: var(--color-brand-soft);
-  border-color: var(--color-brand-border);
-  color: var(--color-brand);
+  background: var(--color-surface-muted);
+  border-color: var(--color-line-hover);
+  color: var(--color-ink);
+}
+
+.back:hover {
+  border-color: transparent;
+  background: var(--color-hover-row);
 }
 
 .secondary:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
 .document-count {
-  padding: 4px 10px;
-  border: 1px solid var(--color-line);
-  border-radius: 999px;
-  background: var(--color-surface);
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-subtle);
   color: var(--color-ink-secondary);
-  font-size: 12px;
-  font-weight: 600;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 500;
 }
 
+/* Issues 风格面板 */
 .contents-panel {
-  border: 1px solid var(--color-line);
+  border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-panel);
   background: var(--color-surface);
-  box-shadow: var(--shadow-panel);
+  box-shadow: var(--color-inner-highlight), var(--shadow-panel);
   overflow: hidden;
 }
 
@@ -228,12 +257,13 @@ onBeforeUnmount(() => inFlight?.abort())
   align-items: center;
   justify-content: space-between;
   gap: 8px 16px;
-  padding: 12px clamp(14px, 2.5vw, 20px);
+  padding: 10px 16px;
 }
 
 .panel-heading h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--color-ink);
 }
 
@@ -257,8 +287,8 @@ table {
 th,
 td {
   text-align: start;
-  padding: 12px clamp(14px, 2vw, 20px);
-  vertical-align: top;
+  padding: 9px 16px;
+  vertical-align: middle;
 }
 
 thead {
@@ -267,19 +297,31 @@ thead {
 }
 
 thead th {
-  font-size: 11.5px;
-  font-weight: 700;
+  padding-block: 8px;
+  font-size: 11px;
+  font-weight: 500;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   border-bottom: 1px solid var(--color-line);
+  white-space: nowrap;
 }
 
-thead th:not(:first-child) {
-  white-space: nowrap;
+.num {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+td.num {
+  color: var(--color-ink-secondary);
+  font-size: 12px;
 }
 
 tbody tr + tr {
   border-block-start: 1px solid var(--color-line);
+}
+
+tbody tr {
+  transition: background-color 0.12s ease;
 }
 
 tbody tr:hover {
@@ -288,46 +330,77 @@ tbody tr:hover {
 
 tbody th {
   overflow-wrap: anywhere;
-  inline-size: 48%;
+  inline-size: 52%;
+  font-weight: 500;
 }
 
 small {
   display: block;
-  margin-block-start: 4px;
-  color: var(--color-muted);
-  font-size: 11.5px;
+  margin-block-start: 3px;
+  color: var(--color-subtle);
+  font-size: 11px;
   font-weight: 400;
 }
 
+/* 状态胶囊：小圆点 + 文字 */
 .status-pill {
-  display: inline-block;
-  padding: 2px 8px;
-  border: 1px solid var(--color-success-border);
-  border-radius: 999px;
-  color: var(--color-success);
-  background: var(--color-success-soft);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-pill);
+  color: var(--color-ink-secondary);
+  background: transparent;
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.status-pill::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-subtle);
+}
+
+.status-pill--success::before {
+  background: var(--color-success);
+}
+
+.status-pill--warning::before {
+  background: var(--color-amber);
+}
+
+.status-pill--danger::before,
+.status-pill--fail::before {
+  background: var(--color-danger);
 }
 
 .status-pill--fail {
   border-color: var(--color-danger-border);
   color: var(--color-danger);
-  background: var(--color-danger-soft);
 }
 
 .panel-state {
   margin: 0;
-  padding: 18px clamp(14px, 2.5vw, 20px);
+  padding: 18px 16px;
   color: var(--color-muted);
   border-block-start: 1px solid var(--color-line);
-  font-size: 13.5px;
+  font-size: 13px;
+}
+
+.panel-state .error {
+  margin-bottom: 10px;
 }
 
 .pagination {
   justify-content: center;
   color: var(--color-muted);
-  font-size: 13px;
+  font-size: 12px;
   border-block-start: 1px solid var(--color-line);
   background: var(--color-surface-subtle);
 }
@@ -339,24 +412,42 @@ small {
   gap: 6px 8px;
   padding: 0;
   border: 0;
-  color: var(--color-cobalt);
+  color: var(--color-ink);
   background: transparent;
   text-align: start;
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 
 .preview-link:hover span:first-child {
-  text-decoration: underline;
+  color: var(--color-brand);
 }
 
+/* 预览标签：仅在悬停行时显现 */
 .preview-tag {
-  border: 1px solid var(--color-cobalt-border);
-  border-radius: 4px;
-  padding: 2px 7px;
-  background: var(--color-cobalt-soft);
-  color: var(--color-cobalt);
-  font-size: 11px;
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 5px;
+  background: var(--color-surface-subtle);
+  color: var(--color-muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+tbody tr:hover .preview-tag,
+.preview-link:focus-visible .preview-tag {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .preview-tag {
+    opacity: 1;
+  }
 }
 </style>

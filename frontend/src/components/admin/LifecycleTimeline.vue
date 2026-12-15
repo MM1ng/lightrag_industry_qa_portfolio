@@ -19,9 +19,8 @@ const stageState = computed(() => {
 <template>
   <ol class="timeline" :aria-label="t('genTimeline.aria')">
     <li v-for="stage in stages" :key="stage" :class="`timeline-step timeline-step--${stageState[stage]}`">
-      <span class="marker" aria-hidden="true">
-        {{ stageState[stage] === 'done' ? '✓' : stageState[stage] === 'failed' ? '!' : stageState[stage] === 'current' ? '●' : '·' }}
-      </span>
+      <!-- 细竖线上的小圆点，状态由颜色表达 -->
+      <span class="marker" aria-hidden="true"></span>
       <span class="stage-copy">
         <strong>{{ stage }}</strong>
         <small v-if="stage === 'Validation' && stageState[stage] === 'current'">{{ t('genTimeline.needValidation') }}</small>
@@ -32,93 +31,103 @@ const stageState = computed(() => {
 </template>
 
 <style scoped>
+/* 活动时间线：细竖线 + 小圆点 */
 .timeline {
+  position: relative;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-  margin: 14px 0 0;
+  gap: 2px;
+  margin: 12px 0 0;
   padding: 0;
   list-style: none;
 }
 
 .timeline-step {
+  position: relative;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-control);
-  background: var(--color-surface-subtle);
-  color: var(--color-muted);
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 22px;
+  padding: 1px 0 3px;
+  color: var(--color-subtle);
   font-size: 12px;
 }
 
+/* 连接下一步的发丝竖线 */
+.timeline-step:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 14px;
+  bottom: -5px;
+  width: 1px;
+  background: var(--color-line-strong);
+}
+
+.timeline-step--done:not(:last-child)::after {
+  background: var(--color-success-border);
+}
+
 .marker {
-  display: grid;
-  place-items: center;
+  position: relative;
+  z-index: 1;
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: 9px;
+  height: 9px;
+  margin-top: 4px;
+  border: 1px solid var(--color-line-hover);
   border-radius: 50%;
   background: var(--color-surface);
-  border: 1px solid var(--color-line-strong);
-  font-size: 10.5px;
-  font-weight: 700;
 }
 
 .timeline-step--done {
-  border-color: var(--color-success-border);
-  background: var(--color-success-soft);
-  color: var(--color-success);
+  color: var(--color-ink-secondary);
 }
 
 .timeline-step--done .marker {
-  border-color: var(--color-success-border);
-  background: var(--color-surface);
+  border-color: var(--color-success);
+  background: var(--color-success);
 }
 
 .timeline-step--current {
-  border-color: var(--color-cobalt-border);
-  background: var(--color-cobalt-soft);
-  color: var(--color-cobalt);
-  font-weight: 700;
+  color: var(--color-ink);
 }
 
 .timeline-step--current .marker {
-  border-color: var(--color-cobalt-border);
-  background: var(--color-surface);
+  border-color: var(--color-brand);
+  background: var(--color-brand);
+  box-shadow: 0 0 0 3px var(--color-brand-soft);
 }
 
 .timeline-step--failed {
-  border-color: var(--color-danger-border);
-  background: var(--color-danger-soft);
   color: var(--color-danger);
 }
 
 .timeline-step--failed .marker {
-  border-color: var(--color-danger-border);
-  background: var(--color-surface);
+  border-color: var(--color-danger);
+  background: var(--color-danger);
+  box-shadow: 0 0 0 3px var(--color-danger-soft);
 }
 
 .stage-copy {
-  display: grid;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
   min-width: 0;
 }
 
 .stage-copy strong {
   font-size: 12px;
-}
-
-.stage-copy small {
-  color: inherit;
-  opacity: 0.8;
-  font-size: 10.5px;
   font-weight: 500;
 }
 
-@media (max-width: 650px) {
-  .timeline {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+.stage-copy small {
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.timeline-step--failed .stage-copy small {
+  color: inherit;
 }
 </style>
